@@ -21,7 +21,7 @@ input:focus, select:focus, textarea:focus { outline: 1px solid var(--acc); borde
 #top { position: sticky; top: 0; z-index: 5; display: flex; gap: 10px; align-items: center; padding: 10px 16px; background: rgba(15,13,20,.92); border-bottom: 1px solid var(--line); backdrop-filter: blur(6px); }
 #logo { font-weight: 700; color: var(--text); white-space: nowrap; }
 #search { max-width: 340px; }
-#status { font-size: 12px; color: var(--dim); white-space: nowrap; display: flex; align-items: center; gap: 8px; }
+#status { font-size: 12px; color: var(--dim); white-space: nowrap; display: flex; align-items: center; gap: 6px; }
 .mbtn { background: var(--bg3); border: 1px solid var(--line); border-radius: 99px; padding: 3px 10px; cursor: pointer; font-size: 12px; display: flex; gap: 4px; align-items: center; }
 .mbtn:hover { border-color: var(--acc2); }
 .mmenu { position: fixed; z-index: 40; min-width: 280px; background: var(--bg2); border: 1px solid var(--line); border-radius: 10px; padding: 6px; box-shadow: 0 12px 30px rgba(0,0,0,.45); display: flex; flex-direction: column; }

@@ -32,28 +32,39 @@ async function status() {
   s.innerHTML = '';
   const mb = el('button', 'mbtn'); mb.title = t('Trocar o modelo');
   mb.append(el('b', st.llm ? 'good' : st.loading ? 'gold' : 'bad', st.llm || st.loading ? '●' : '○'), ' ', el('span', '', st.model ? st.model.replace(/\.gguf$/, '').replace(/[-.](Q\d|IQ\d).*$/i, '') : t('escolher modelo')), el('span', 'dim', ' ▾'));
-  mb.onclick = e => { e.stopPropagation(); modelMenu(mb); };
-  s.append(mb, ' ', el('span', st.emb ? 'good' : 'dim', st.emb ? t('● memória') : t('○ memória')), ' ', el('span', st.comfy ? 'good' : 'dim', st.comfy ? t('● imagens') : st.has_comfy ? t('○ imagens') : ''));
+  mb.onclick = e => { e.stopPropagation(); modelMenu(mb, 'model'); };
+  const eb = el('button', 'mbtn'); eb.title = t('Memória longa');   // um botão por status, cada um com o seu menu
+  eb.append(el('b', st.emb ? 'good' : 'dim', st.emb ? '●' : '○'), ' ', el('span', '', t('memória')), el('span', 'dim', ' ▾'));
+  eb.onclick = e => { e.stopPropagation(); modelMenu(eb, 'emb'); };
+  const ib = el('button', 'mbtn'); ib.title = t('Imagens (rostos)');
+  ib.append(el('b', st.comfy ? 'good' : 'dim', st.comfy ? '●' : '○'), ' ', el('span', '', t('imagens')), el('span', 'dim', ' ▾'));
+  ib.onclick = e => { e.stopPropagation(); modelMenu(ib, 'img'); };
+  s.append(mb, eb, ib);
 }
-/* menu do botão do modelo: Modelo, Memória e Imagens, cada um com '+' para escolher arquivo */
-async function modelMenu(anchor) {
-  const old = $('#mmenu'); if (old) { old.remove(); return; }
-  const m = el('div', 'mmenu'); m.id = 'mmenu'; const r = anchor.getBoundingClientRect();
+/* menus dos botões de status (modelo, memória, imagens), cada um com '+' para escolher arquivo */
+async function modelMenu(anchor, sec = 'model') {
+  const old = $('#mmenu'); if (old) { old.remove(); if (old.dataset.sec === sec) return; }
+  const m = el('div', 'mmenu'); m.id = 'mmenu'; m.dataset.sec = sec; const r = anchor.getBoundingClientRect();
   m.style.top = (r.bottom + 6) + 'px'; m.style.right = Math.max(8, innerWidth - r.right) + 'px'; document.body.append(m);
   m.append(el('div', 'dim', t('Carregando…')));
   const L = await api('/api/models'); m.innerHTML = '';
   const item = (txt, on, fn, warn) => { const it = el('button', 'mi' + (on ? ' on' : '')); it.append(el('span', 'ck', on ? '✓' : ''), el('span', 'nm', txt)); if (warn) { it.append(el('span', 'wr', '⚠')); it.title = warn; } it.onclick = fn; m.append(it); return it; };
   const plus = (txt, fn) => { const it = el('button', 'mi plus'); it.append(el('span', 'ck', '+'), el('span', 'nm', txt)); it.onclick = fn; m.append(it); };
   const close = () => m.remove();
+  if (sec === 'model') {
   m.append(el('div', 'mh', t('Modelo')));
   L.models.filter(x => x.kind === 'model').forEach(x => item(x.name.replace(/\.gguf$/, ''), x.cur, async () => { close(); if (x.cur && S.status.llm) return; await api('/api/model', { method: 'POST', body: { model: x.outside ? x.path : x.name } }); bootScreen(); },
     x.outside ? (x.missing ? t('Arquivo não encontrado: ') : t('Fora da pasta de modelos: ')) + x.path : ''));
   plus(t('Escolher arquivo .gguf…'), () => { close(); pickFile('model'); });
+  }
+  if (sec === 'emb') {
   m.append(el('div', 'mh', t('Memória longa')));
   const embs = L.models.filter(x => x.kind === 'emb');
   embs.forEach(x => item(x.name.replace(/\.gguf$/, ''), x.cur, async () => { close(); await api('/api/model', { method: 'POST', body: { kind: 'emb', model: x.outside ? x.path : x.name } }); setTimeout(status, 1500); }, x.outside ? t('Fora da pasta de modelos: ') + x.path : ''));
   item(t('Desligada'), !embs.some(x => x.cur), async () => { close(); await api('/api/model', { method: 'POST', body: { kind: 'emb', model: '' } }); setTimeout(status, 800); });
   plus(t('Escolher arquivo de embeddings…'), () => { close(); pickFile('emb'); });
+  }
+  if (sec === 'img') {
   m.append(el('div', 'mh', t('Imagens (rostos)')));
   const setBe = async (backend, extra) => { close(); await api('/api/imgbackend', { method: 'POST', body: Object.assign({ backend }, extra || {}) }); toast(t('Pronto')); status(); };
   item(t('Nenhum (só enviar imagens)'), !L.img_backend, () => setBe(''));
@@ -65,7 +76,8 @@ async function modelMenu(anchor) {
   }
   item(t('Stable Diffusion WebUI (A1111 / Forge)'), L.img_backend === 'sd', () => setBe('sd'));
   if (L.img_backend === 'sd') { const d = el('div', 'mp', L.sd_url); m.append(d); plus(t('Mudar endereço…'), () => { const u = prompt(t('Endereço do Stable Diffusion WebUI (aberto com --api):'), L.sd_url); if (u) setBe('sd', { sd_url: u }); }); }
-  m.append(el('div', 'mf', t('Pasta de modelos: ') + L.dir));
+  }
+  if (sec !== 'img') m.append(el('div', 'mf', t('Pasta de modelos: ') + L.dir));
   setTimeout(() => document.addEventListener('click', function off(e) { if (!m.contains(e.target)) { m.remove(); document.removeEventListener('click', off); } }), 0);
 }
 
