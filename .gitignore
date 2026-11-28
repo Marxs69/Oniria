@@ -1,0 +1,7 @@
+models/
+data/
+logs/
+bin/
+notas/
+__pycache__/
+*.pyc

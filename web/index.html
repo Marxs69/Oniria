@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Oniria</title>
+<link rel="icon" href="/web/oniria.svg">
+<link rel="stylesheet" href="/web/style.css">
+</head>
+<body>
+<header id="top">
+  <a id="logo" href="#/"><span class="lstar"><svg viewBox="0 0 64 64"><path d="M32 4 C34.6 22 42 29.4 60 32 C42 34.6 34.6 42 32 60 C29.4 42 22 34.6 4 32 C22 29.4 29.4 22 32 4Z"/></svg></span>Oniria</a>
+  <input id="search" placeholder="Buscar bots…" autocomplete="off">
+  <span class="grow"></span>
+  <span id="status" title=""></span>
+  <button id="b-import" class="btn ghost">Importar</button>
+  <button id="b-new" class="btn">+ Criar bot</button>
+  <button id="b-off" class="btn ghost" title="Desligar tudo (libera a placa)">⏻</button>
+  <input id="f-import" type="file" accept=".json,.png" hidden>
+</header>
+<main id="view"></main>
+<div id="toast" hidden></div>
+<div id="boot" hidden>
+  <div class="sky"></div>
+  <div class="brand">
+    <div class="star" id="boot-star"><span class="tr t4"><svg viewBox="0 0 64 64"><path d="M32 4 C34.6 22 42 29.4 60 32 C42 34.6 34.6 42 32 60 C29.4 42 22 34.6 4 32 C22 29.4 29.4 22 32 4Z"/></svg></span><span class="tr t3"><svg viewBox="0 0 64 64"><path d="M32 4 C34.6 22 42 29.4 60 32 C42 34.6 34.6 42 32 60 C29.4 42 22 34.6 4 32 C22 29.4 29.4 22 32 4Z"/></svg></span><span class="tr t2"><svg viewBox="0 0 64 64"><path d="M32 4 C34.6 22 42 29.4 60 32 C42 34.6 34.6 42 32 60 C29.4 42 22 34.6 4 32 C22 29.4 29.4 22 32 4Z"/></svg></span><span class="tr t1"><svg viewBox="0 0 64 64"><path d="M32 4 C34.6 22 42 29.4 60 32 C42 34.6 34.6 42 32 60 C29.4 42 22 34.6 4 32 C22 29.4 29.4 22 32 4Z"/></svg></span><span class="core"><svg viewBox="0 0 64 64"><path d="M32 4 C34.6 22 42 29.4 60 32 C42 34.6 34.6 42 32 60 C29.4 42 22 34.6 4 32 C22 29.4 29.4 22 32 4Z"/></svg></span></div>
+    <h1>Oniria</h1>
+  </div>
+  <div id="boot-setup" class="setup" hidden></div>
+  <div class="prog">
+    <div class="bar"><i id="boot-bar"></i></div>
+    <div class="lbl"><span id="boot-l">Preparando…</span><span id="boot-e"></span></div>
+    <ul id="boot-steps"></ul>
+  </div>
+</div>
+<script src="/web/app.js"></script>
+</body>
+</html>
