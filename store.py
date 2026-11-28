@@ -15,6 +15,8 @@ DEF_CONFIG = {
     'emb_model': '',                         # embeddings da memória longa (vazio = desligada)
     'gpu_layers': 99,
     'comfy_dir': '', 'comfy_ckpt': '', 'comfy_args': '',   # imagens (opcional): pasta do ComfyUI, modelo e argumentos extras
+    'img_backend': '',                       # programa dos rostos: '' (só enviar imagem), 'comfy' ou 'sd' (Stable Diffusion WebUI: A1111, Forge, SD.Next…)
+    'sd_url': 'http://127.0.0.1:7860', 'img_pause_chat': True,
     'ctx': 16384,                            # janela do llama-server
     'max_tokens': 600,
     'temperature': 0.8, 'top_p': 0.92, 'top_k': 50, 'min_p': 0.08, 'repeat_penalty': 1.05,
@@ -22,6 +24,8 @@ DEF_CONFIG = {
     'summary_every': 20,                     # resumo automático a cada N mensagens fora da janela
     'note_every': 4,                         # lembrete do personagem (author's note) a cada N mensagens
     'rag_top_k': 4, 'rag_threshold': 0.35, 'rag_protect': 8,
+    'lang': '',                              # 'pt' ou 'en': idioma da interface e das respostas do bot
+    'examples_done': False,                  # bots de exemplo já importados (uma vez só)
     'load_secs': 22.0,                       # quanto o modelo leva para carregar (média das últimas vezes; a tela de loading usa)
 }
 DEF_USER = {'name': 'Você', 'gender': '', 'age': '', 'about': ''}

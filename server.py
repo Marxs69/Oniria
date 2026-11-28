@@ -28,11 +28,12 @@ def loading_info():
     eta = 0 if llm else max(1, round(exp - el)) if LOAD['phase'] == 'loading' else round(exp)
     steps = [{'k': 'srv', 'name': 'Servidor', 'done': True}]
     if has_emb: steps.append({'k': 'emb', 'name': 'Memória longa', 'done': emb})
-    steps.append({'k': 'llm', 'name': f"Modelo na placa · {os.path.basename(cfg['model']).replace('.gguf', '')} ({gb:.1f} GB)", 'done': llm, 'pct': mp})
+    det = f"{os.path.basename(cfg['model']).replace('.gguf', '')} ({gb:.1f} GB)"
+    steps.append({'k': 'llm', 'name': 'Modelo na placa · ' + det, 'detail': det, 'done': llm, 'pct': mp})
     pct = .05 + ((.10 if emb else 0) if has_emb else .10) + .85 * mp
     cur = next((x for x in steps if not x['done']), None)
     label = 'Pronto' if not cur else ('Carregando o modelo na placa' if cur['k'] == 'llm' else 'Ligando a memória longa')
-    return {'ready': llm, 'pct': round(min(1, pct), 3), 'eta': eta, 'label': label, 'steps': steps, 'error': LOAD['error'] if LOAD['phase'] == 'error' else '',
+    return {'ready': llm, 'pct': round(min(1, pct), 3), 'eta': eta, 'label': label, 'steps': steps, 'error': tr(LOAD['error']) if LOAD['phase'] == 'error' else '',
             'setup': setup_info()}
 
 
@@ -189,6 +190,36 @@ def comfy_portrait(style, desc, seed=None):
 IMG_LOCK = threading.Lock()
 
 
+def sd_ok():
+    try:
+        with urllib.request.urlopen(store.config()['sd_url'].rstrip('/') + '/sdapi/v1/sd-models', timeout=2) as r: return r.status == 200
+    except Exception: return False
+
+
+def sd_portrait(style, desc):
+    """Stable Diffusion WebUI (A1111, Forge, SD.Next…) aberto pelo usuário com --api"""
+    cfg = store.config()
+    if not sd_ok(): raise RuntimeError('o Stable Diffusion WebUI não respondeu em ' + cfg['sd_url'] + ' (abra-o com --api)')
+    body = {'prompt': f"masterpiece, best quality, upper body, portrait, looking at viewer, {STYLE_TAGS.get(style, style)}, {desc}", 'negative_prompt': NEG,
+            'width': 832, 'height': 1088, 'steps': 28, 'cfg_scale': 5.5, 'sampler_name': 'Euler a'}
+    req = urllib.request.Request(cfg['sd_url'].rstrip('/') + '/sdapi/v1/txt2img', data=json.dumps(body).encode(), headers={'Content-Type': 'application/json'})
+    img = json.load(urllib.request.urlopen(req, timeout=600))['images'][0]
+    return save_image(base64.b64decode(img.split(',', 1)[-1]), '.png')
+
+
+def make_portrait(style, desc):
+    """rosto pelo programa de imagens escolhido; o chat pausa durante a geração (os dois raramente cabem juntos na placa)"""
+    cfg = store.config(); be = cfg.get('img_backend') or ''
+    if be == 'comfy': return portrait_swap(style, desc)
+    if be != 'sd': raise RuntimeError('nenhum programa de imagens configurado (menu do modelo → Imagens); dá para enviar uma imagem pronta')
+    with IMG_LOCK:
+        had = llm_ok(cfg['llm_url']) and cfg.get('img_pause_chat', True)
+        if had: engine.stop('llm')
+        try: return sd_portrait(style, desc)
+        finally:
+            if had: threading.Thread(target=lambda: engine._safe(engine.start_llm), daemon=True).start()
+
+
 def portrait_swap(style, desc):
     """o chat e o ComfyUI quase nunca cabem juntos na placa: desliga o modelo, gera, desliga o ComfyUI e volta o modelo"""
     with IMG_LOCK:
@@ -266,6 +297,44 @@ def png_with_card(png, card):
     return png[:end] + chunk + png[end:]
 
 
+# ---------- bots de exemplo: na primeira vez, no idioma da interface ----------
+def import_examples(lang):
+    cfg = store.config()
+    if cfg.get('examples_done') or store.bots(): return
+    store.set_config({'examples_done': True})
+    ex = os.path.join(R, 'exemplos', 'en' if lang == 'en' else 'pt')
+    for f in sorted(os.listdir(ex)) if os.path.isdir(ex) else []:
+        try:
+            raw = open(os.path.join(ex, f), 'rb').read()
+            if f.endswith('.png'):
+                b = from_card(json.loads(base64.b64decode(png_text_chunks(raw)['chara']).decode('utf-8'))); b['image'] = save_image(raw, '.png')
+            else: b = from_card(json.loads(raw))
+            store.save_bot(b)
+        except Exception as e: print('exemplo', f, e, file=sys.stderr)
+
+
+# ---------- mensagens de erro em inglês (a interface traduz o resto) ----------
+ERR_EN = [('conversa não existe', 'chat not found'), ('não encontrado', 'not found'), ('não existe', 'does not exist'), ('o bot precisa de um rosto PNG', 'the bot needs a PNG portrait'),
+          ('o modelo demorou demais para carregar', 'the model took too long to load'), ('O modelo está desligado', 'The model is off'), ('serviço desligado: ', 'service is off: '),
+          ('o modelo fechou ao carregar (veja logs/llm.log; pouca memória de vídeo? tente um modelo menor)', 'the model crashed while loading (see logs/llm.log; not enough VRAM? try a smaller model)'),
+          ('ComfyUI não configurado (menu do modelo → Imagens)', 'ComfyUI is not set up (model menu → Images)'), ('falta o llama.cpp (configure ou baixe na tela inicial)', 'llama.cpp is missing (set it up or download it on the start screen)'),
+          ('já existe outro modelo usando a porta', 'another model is already using port'), ('; feche-o antes', '; close it first'), ('modelo não encontrado: ', 'model not found: '),
+          ('não achei o llama.cpp para este sistema', 'could not find llama.cpp for this system'), ('nenhum modelo de imagem na pasta checkpoints do ComfyUI (menu do modelo → Imagens)', 'no image model in ComfyUI checkpoints (model menu → Images)'),
+          ('o ComfyUI demorou demais para abrir', 'ComfyUI took too long to start'), ('o ComfyUI demorou demais', 'ComfyUI took too long'), ('o ComfyUI fechou ao abrir (veja logs/comfy.log)', 'ComfyUI crashed on start (see logs/comfy.log)'),
+          ('o ComfyUI terminou sem imagem', 'ComfyUI finished without an image'), ('o pacote não tem llama-server', 'the package has no llama-server'), ('arquivo não encontrado', 'file not found'),
+          ('Bot não existe', 'Bot not found'), ('escolha antes a pasta do ComfyUI', 'choose the ComfyUI folder first'), ('essa pasta não tem o main.py do ComfyUI', "this folder doesn't have ComfyUI's main.py"),
+          ('id inválido', 'invalid id'), ('O bot precisa de nome', 'The bot needs a name'), ('o ComfyUI só enxerga imagens na pasta models/checkpoints dele: escolha "Mover"', 'ComfyUI only sees images in its models/checkpoints folder: choose "Move"'),
+          ('o modelo precisa ser um arquivo .gguf', 'the model must be a .gguf file'), ('tipo inválido', 'invalid type'),
+          ('o Stable Diffusion WebUI não respondeu em', 'Stable Diffusion WebUI did not answer at'), ('(abra-o com --api)', '(start it with --api)'),
+          ('nenhum programa de imagens configurado (menu do modelo → Imagens); dá para enviar uma imagem pronta', 'no image program set up (model menu → Images); you can upload a ready-made image instead')]
+
+
+def tr(msg):
+    if store.config().get('lang') != 'en' or not isinstance(msg, str): return msg
+    for pt, en in sorted(ERR_EN, key=lambda x: -len(x[0])): msg = msg.replace(pt, en)
+    return msg
+
+
 # ---------- HTTP ----------
 class H(BaseHTTPRequestHandler):
     protocol_version = 'HTTP/1.1'
@@ -273,6 +342,7 @@ class H(BaseHTTPRequestHandler):
     def log_message(self, *a): pass
 
     def send_json(self, obj, code=200):
+        if isinstance(obj, dict) and obj.get('error'): obj = dict(obj, error=tr(obj['error']))
         data = json.dumps(obj, ensure_ascii=False).encode()
         self.send_response(code); self.send_header('Content-Type', 'application/json; charset=utf-8')
         self.send_header('Content-Length', str(len(data))); self.end_headers(); self.wfile.write(data)
@@ -307,15 +377,16 @@ class H(BaseHTTPRequestHandler):
             if p == '/api/loading': return self.send_json(loading_info())
             if p == '/api/setup': return self.send_json(setup_info())
             if p == '/api/models': return self.send_json({'models': model_list(), 'dir': engine.models_dir(), 'comfy_dir': store.config().get('comfy_dir', ''),
+                                                          'img_backend': store.config().get('img_backend', ''), 'sd_url': store.config().get('sd_url', ''),
                                                           'ckpts': engine.comfy_ckpts(), 'ckpt': store.config().get('comfy_ckpt', '')})
             if p == '/api/files': return self.send_json(engine.list_dir(q.get('dir', [''])[0], [x for x in q.get('ext', [''])[0].split(',') if x]))
             if p == '/api/status':
                 cfg = store.config()
-                return self.send_json({'llm': llm_ok(cfg['llm_url']), 'emb': llm_ok(cfg['emb_url']), 'comfy': comfy_ok(), 'model': os.path.basename(cfg['model'] or ''),
-                                       'loading': LOAD['phase'] == 'loading', 'has_comfy': bool(cfg.get('comfy_dir'))})
+                return self.send_json({'llm': llm_ok(cfg['llm_url']), 'emb': llm_ok(cfg['emb_url']), 'comfy': (comfy_ok() if cfg.get('img_backend') == 'comfy' else sd_ok() if cfg.get('img_backend') == 'sd' else False), 'img_backend': cfg.get('img_backend') or '', 'model': os.path.basename(cfg['model'] or ''),
+                                       'loading': LOAD['phase'] == 'loading', 'has_comfy': bool(cfg.get('img_backend'))})
             if p == '/api/config': return self.send_json(store.config())
             if p == '/api/user': return self.send_json(store.user())
-            if p == '/api/bots': return self.send_json(store.bots())
+            if p == '/api/bots': import_examples(q.get('lang', [''])[0]); return self.send_json(store.bots())
             if p.startswith('/api/bots/') and p.endswith('/card.json'):
                 b = store.bot(p.split('/')[3])
                 if not b: return self.send_json({'error': 'não existe'}, 404)
@@ -359,10 +430,15 @@ class H(BaseHTTPRequestHandler):
                 return self.send_json(store.config())
             if p == '/api/use':                                  # escolha pelo '+'
                 d = self.jbody(); res = engine.use_file(d['kind'], d['path'], bool(d.get('move')))
+                if d['kind'] == 'comfy_dir': store.set_config({'img_backend': 'comfy'})
                 if d['kind'] == 'model': threading.Thread(target=lambda: engine._safe(engine.start_llm), daemon=True).start()
                 if d['kind'] == 'emb': threading.Thread(target=engine.start_emb, daemon=True).start()
                 return self.send_json(res)
             if p == '/api/ckpt': store.set_config({'comfy_ckpt': self.jbody().get('name', '')}); return self.send_json({'ok': True})
+            if p == '/api/imgbackend':
+                d = self.jbody(); patch = {'img_backend': d.get('backend', '') if d.get('backend') in ('', 'comfy', 'sd') else ''}
+                if d.get('sd_url'): patch['sd_url'] = str(d['sd_url']).strip()
+                return self.send_json(store.set_config(patch))
             if p == '/api/download':
                 d = self.jbody()
                 if d.get('what') == 'llama': engine.download_llama()
@@ -387,7 +463,7 @@ class H(BaseHTTPRequestHandler):
                 raw = self.body(); ext = '.png' if raw[:4] == b'\x89PNG' else '.webp' if raw[8:12] == b'WEBP' else '.jpg'
                 return self.send_json({'image': save_image(raw, ext)})
             if p == '/api/portrait':
-                d = self.jbody(); return self.send_json({'image': portrait_swap(d.get('style', 'anime'), d.get('prompt', ''))})
+                d = self.jbody(); return self.send_json({'image': make_portrait(d.get('style', 'anime'), d.get('prompt', ''))})
             if p == '/api/chats':
                 d = self.jbody(); return self.send_json(store.new_chat(d['bot'], d.get('persona')))
             m = re.fullmatch(r'/api/chats/([a-z0-9_-]+)/(send|regen|continue|edit|cut|persona|facts|state)', p)
@@ -458,7 +534,7 @@ class H(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError):
             pass                                                   # a página parou a resposta: guarda o que veio
         except urllib.error.URLError as e:
-            try: ev({'error': 'O modelo está desligado (' + str(e.reason) + ').'})
+            try: ev({'error': tr('O modelo está desligado (' + str(e.reason) + ').')})
             except Exception: pass
             store.save_chat(c); return
         text, thought, daff = prompt.parse_reply(''.join(out))
@@ -485,16 +561,6 @@ def comfy_ok():
 
 if __name__ == '__main__':
     os.makedirs(store.D, exist_ok=True)
-    if not store.bots():                                         # primeira vez: bots de exemplo
-        ex = os.path.join(R, 'exemplos')
-        for f in sorted(os.listdir(ex)) if os.path.isdir(ex) else []:
-            try:
-                raw = open(os.path.join(ex, f), 'rb').read()
-                if f.endswith('.png'):
-                    t = png_text_chunks(raw); b = from_card(json.loads(base64.b64decode(t['chara']).decode('utf-8'))); b['image'] = save_image(raw, '.png')
-                else: b = from_card(json.loads(raw))
-                store.save_bot(b)
-            except Exception as e: print('exemplo', f, e, file=sys.stderr)
     import signal as _sig, atexit
     atexit.register(engine.stop_all)
     def _bye(*_): engine.stop_all(); os._exit(0)

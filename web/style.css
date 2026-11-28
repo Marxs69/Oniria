@@ -219,3 +219,5 @@ label.f > span { color: var(--dim); }
 #boot .su-prog .bar { height: 4px; }
 #boot .su-note { font-size: 12px; }
 #boot .setup > .btn { align-self: flex-end; }
+
+.btn.lang { padding: 7px 10px; font-size: 12px; font-weight: 600; letter-spacing: .04em; }
