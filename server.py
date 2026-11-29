@@ -249,7 +249,7 @@ def to_card(b):
     return {'spec': 'chara_card_v2', 'spec_version': '2.0', 'data': {
         'name': b['name'], 'description': desc, 'personality': b['personality'], 'scenario': b['intro'],
         'first_mes': gs[0] if gs else '', 'alternate_greetings': gs[1:], 'mes_example': b['examples'],
-        'creator_notes': b['short'], 'system_prompt': b['system_extra'], 'post_history_instructions': b['note'],
+        'creator_notes': b['short'], 'system_prompt': b['system_extra'], 'post_history_instructions': b.get('post') or b['note'],
         'tags': ([b['category']] if b['category'] else []) + b['tags'], 'creator': '', 'character_version': '1',
         'character_book': {'entries': [{'keys': e['keys'], 'content': e['text'], 'enabled': True, 'insertion_order': i} for i, e in enumerate(b['lore'])]} if b['lore'] else None,
         'extensions': {'dreemy_like': {k: b[k] for k in ('short', 'img_style', 'img_prompt', 'age', 'gender', 'identity', 'world', 'role', 'appearance',
@@ -350,7 +350,8 @@ def from_card(card):
     b['examples'] = clean_text(d.get('mes_example', ''))
     b['system_extra'] = clean_text(d.get('system_prompt', ''))
     dp = (exts.get('depth_prompt') or {}).get('prompt') or ''
-    b['note'] = clean_text(d.get('post_history_instructions', '') or dp)
+    b['post'] = clean_text(d.get('post_history_instructions', ''))      # instrução que vai no fim de toda resposta (contrato de formato, regras do turno)
+    b['note'] = clean_text(dp)
     book = d.get('character_book') or {}
     lore = []
     for e in book.get('entries') or []:
@@ -627,7 +628,8 @@ class H(BaseHTTPRequestHandler):
                         if not (t.get('ccv3') or t.get('chara')): return self.send_json({'error': 'Essa imagem não tem ficha de personagem dentro (não é um cartão).'}, 400)
                         card = json.loads(base64.b64decode(t.get('ccv3') or t['chara']).decode('utf-8'))
                         b = from_card(card); b['image'] = save_image(raw, '.png')
-                    elif raw[:2] == b'PK':
+                    elif b'PK\x03\x04' in raw[:4] or (raw[:2] == b'\xff\xd8' and b'PK\x03\x04' in raw):   # .charx (às vezes dentro de um JPEG, como no RisuAI Realm)
+                        raw = raw[raw.find(b'PK\x03\x04'):]
                         card, img = card_from_charx(raw); b = from_card(card)
                         if img: b['image'] = save_image(img[1], os.path.splitext(img[0])[1].lower())
                     else:

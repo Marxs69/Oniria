@@ -85,7 +85,7 @@ def set_user(patch):
 # ---------- bots ----------
 BOT_FIELDS = ['short', 'img_style', 'img_prompt', 'image', 'name', 'age', 'gender', 'identity', 'world', 'role', 'appearance',
               'personality', 'background', 'interaction', 'intro', 'greetings', 'game', 'modules', 'secrets', 'category', 'tags',
-              'examples', 'system_extra', 'note', 'lore', 'facts', 'card_extensions', 'description']
+              'examples', 'system_extra', 'note', 'lore', 'facts', 'card_extensions', 'description', 'post']
 MODULES = ['monologue', 'secret', 'style', 'affinity']
 
 
@@ -96,6 +96,7 @@ def blank_bot():
             'style': {'length': 'médio', 'person': '3ª', 'format': 'ações em *itálico*, falas entre aspas'},
             'secrets': [], 'category': '', 'tags': [], 'examples': '', 'system_extra': '', 'note': '', 'lore': [], 'facts': [],
             'description': '',                      # texto livre do cartão (cartões de outros apps põem tudo aqui)
+            'post': '',                             # instrução no fim de toda resposta (post-history instructions)
             'created': 0, 'updated': 0}
 
 

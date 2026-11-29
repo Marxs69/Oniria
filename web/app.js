@@ -512,7 +512,7 @@ async function creator(id) {
   loreBox.append(loreAdd); loreAdd.onclick = () => loreRow({}); (b.lore || []).forEach(loreRow);
   const facts = listEditor(b.facts || [], t('Fato que o bot sempre lembra'));
   fs(t('Histórias e mundo'), el('div', 'dim', t('Entram no prompt só quando a palavra-chave aparece na conversa:')), loreBox, el('div', 'dim', t('Fatos fixos (sempre no prompt):')), facts.box);
-  const adv = fs(t('Avançado'), inp('description', t('Descrição livre (cartões importados)'), { insp: false, area: 1, rows: 5 }), inp('examples', t('Exemplos de fala'), { area: 1, rows: 4, ph: '{{user}}: …\n{{char}}: …' }), inp('note', t('Lembrete periódico (author\'s note)'), { insp: false, area: 1, rows: 2, ph: t('Vazio = usa a personalidade') }), inp('system_extra', t('Instruções extras'), { insp: false, area: 1, rows: 3 }));
+  const adv = fs(t('Avançado'), inp('description', t('Descrição livre (cartões importados)'), { insp: false, area: 1, rows: 5 }), inp('examples', t('Exemplos de fala'), { area: 1, rows: 4, ph: '{{user}}: …\n{{char}}: …' }), inp('post', t('Instrução no fim de toda resposta'), { insp: false, area: 1, rows: 3, ph: t('Ex.: termine sempre com uma linha de status [Dia | Hora | Local]') }), inp('note', t('Lembrete periódico (author\'s note)'), { insp: false, area: 1, rows: 2, ph: t('Vazio = usa a personalidade') }), inp('system_extra', t('Instruções extras'), { insp: false, area: 1, rows: 3 }));
   // barra de salvar
   const bar = el('div', 'savebar'), save = el('button', 'btn', t('Salvar')), go = el('button', 'btn ghost', t('Salvar e conversar'));
   if (id) { const del = el('button', 'btn red', t('Apagar bot')); del.onclick = async () => { if (await delBot(b)) location.hash = '#/'; }; bar.append(del);

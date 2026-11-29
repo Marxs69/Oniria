@@ -162,6 +162,9 @@ def build(b, c, cfg, recalled=None):
     if len(out) == 1 or out[1]['role'] == 'assistant':
         out.insert(1, {'role': 'user', 'content': L('(A cena começa.)', '(The scene begins.)')})
     nb = sum(1 for m in msgs if m['role'] == 'user')
+    post = subst(b.get('post') or '', b, c.get('persona') or {})
+    if post and out[-1]['role'] == 'user':                     # instrução do cartão que vale em todo turno (perto da resposta)
+        out[-1]['content'] += f"\n\n[{post}]"
     note = note_text(b, c)
     if note and cfg.get('note_every') and nb and nb % cfg['note_every'] == 0 and out[-1]['role'] == 'user':
         out[-1]['content'] += f"\n\n[{note}]"
