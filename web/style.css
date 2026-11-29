@@ -239,7 +239,6 @@ body { display: flex; flex-direction: column; overflow: hidden; }
 .room > aside, .room > .mid { min-height: 0; height: 100%; }
 .room .right { overflow-y: auto; scrollbar-width: thin; }
 .mid { position: relative; isolation: isolate; overflow: hidden; }
-.mid::before { content: ''; position: absolute; inset: -60px; z-index: -2; background: var(--chatbg, none) center/cover no-repeat; filter: blur(48px); }
 .msgs { flex: 1; min-height: 0; }
 .composer { flex: none; background: rgba(15,13,20,.7); backdrop-filter: blur(10px); border-radius: 12px 12px 0 0; }
 .msg.bot .bub, .msg.intro .txt { background: rgba(23,20,31,.55); border-radius: var(--radius); padding: 8px 12px; backdrop-filter: blur(6px); }
@@ -254,3 +253,12 @@ body { display: flex; flex-direction: column; overflow: hidden; }
 .modal label.f { margin-top: 8px; }
 
 #boot-start { align-self: center; margin-top: 6px; }
+
+/* janela própria (janela.py): fundo translúcido e escuro; o desfoque vem do compositor (ex.: blur do Hyprland) */
+body.app { background: rgba(8,7,13,.8); }
+body.app #top { background: rgba(10,9,16,.55); backdrop-filter: none; }
+body.app .room aside { background: rgba(14,12,20,.55); }
+body.app .mid { background: rgba(4,3,8,.35); }
+body.app .composer { background: rgba(10,9,16,.7); }
+body.app .card, body.app .creator fieldset, body.app .sec { background: rgba(23,20,31,.72); }
+body.app #boot { background: radial-gradient(ellipse at 50% 38%, rgba(37,27,61,.82) 0%, rgba(18,15,27,.86) 55%, rgba(10,9,16,.9) 100%); }

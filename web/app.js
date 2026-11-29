@@ -209,7 +209,6 @@ async function room(bid, cid) {
     const x = el('button', 'btn ghost sm', '×'); x.title = t('Apagar conversa'); x.onclick = async e => { e.stopPropagation(); if (!confirm(t('Apagar esta conversa?'))) return; await api('/api/chats/' + c.id, { method: 'DELETE' }); location.hash = '#/bot/' + bid; };
     i.append(x); i.onclick = () => location.hash = '#/chat/' + c.id; cl.append(i); });
   // mensagens e campo
-  if (S.bot.image) mid.style.setProperty('--chatbg', `url("${imgUrl(S.bot.image)}")`);   // fundo: o rosto do bot bem borrado
   const msgs = el('div', 'msgs'); msgs.id = 'msgs'; mid.append(msgs);
   const comp = el('div', 'composer'), ta = el('textarea'); ta.placeholder = t('Escreva… (Enter envia, Shift+Enter quebra linha)'); ta.id = 'input';
   const send = el('button', 'btn', t('Enviar')); send.id = 'send';
@@ -549,6 +548,7 @@ async function bootScreen(first) {
 
 (() => {   // textos fixos da página e botão de idioma
   document.documentElement.lang = LANG === 'en' ? 'en' : 'pt-BR';
+  if (new URLSearchParams(location.search).get('app') === '1') document.body.classList.add('app');   // dentro da janela própria: fundo translúcido
   { const ub = el('button', 'btn ghost ubtn', '👤'); ub.title = t('Você (padrão das conversas novas)'); ub.onclick = userModal; $('#search').after(ub); }
   $('#search').placeholder = t('Buscar bots…'); $('#b-import').textContent = t('Importar'); $('#b-new').textContent = t('+ Criar bot'); $('#b-off').title = t('Desligar tudo (libera a placa)');
   $('#boot-l').textContent = t('Preparando…');

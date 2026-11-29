@@ -30,13 +30,13 @@ class App(Adw.Application):
         if not up(URL + '/api/status'):
             self.procs.append(subprocess.Popen([sys.executable, os.path.join(R, 'server.py')], cwd=R, start_new_session=True,
                                                stdout=open(os.path.join(R, 'logs', 'server.log'), 'a'), stderr=subprocess.STDOUT))
-        self.win = Adw.ApplicationWindow(application=self, title='Oniria', default_width=1400, default_height=900)
-        self.view = WebKit.WebView(); bg = Gdk.RGBA(); bg.parse('#0a0910'); self.view.set_background_color(bg)   # sem clarão branco ao abrir
+        self.win = Adw.ApplicationWindow(application=self, title='Oniria', default_width=1400, default_height=900); self.win.add_css_class('oni')
+        self.view = WebKit.WebView(); bg = Gdk.RGBA(); bg.parse('rgba(0,0,0,0)'); self.view.set_background_color(bg)   # transparente: a página decide o fundo (translúcido)
         s = self.view.get_settings(); s.set_enable_developer_extras(False); s.set_javascript_can_access_clipboard(True)
         self.view.connect('context-menu', self.on_menu)
         self.view.get_network_session().connect('download-started', self.on_download)
         self.view.connect('decide-policy', self.on_policy)
-        self.loading = Gtk.Box(); css = Gtk.CssProvider(); css.load_from_string('.oni-wait { background: #0a0910; }')
+        self.loading = Gtk.Box(); css = Gtk.CssProvider(); css.load_from_string('.oni-wait { background: rgba(10,9,16,.62); } window.oni { background: transparent; }')
         Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION); self.loading.add_css_class('oni-wait')
         self.stack = Gtk.Stack(); self.stack.add_named(self.loading, 'wait'); self.stack.add_named(self.view, 'web')
         self.win.set_content(self.stack); self.win.connect('close-request', self.on_close); self.win.present()
@@ -46,7 +46,7 @@ class App(Adw.Application):
 
     def wait_server(self):
         if up(URL + '/api/status'):
-            self.view.load_uri(URL); self.stack.set_visible_child_name('web'); return False
+            self.view.load_uri(URL + '/?app=1'); self.stack.set_visible_child_name('web'); return False
         return True
 
     def on_menu(self, view, menu, hit):
