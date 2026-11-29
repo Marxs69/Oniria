@@ -307,3 +307,5 @@ body.app #boot, #boot { background: radial-gradient(ellipse at 50% 38%, #251b3d 
 .updbtn { padding: 5px 12px; font-size: 12px; background: linear-gradient(90deg, #6d4fc4, #b884ff); box-shadow: 0 0 14px rgba(184,132,255,.45); animation: updglow 2.4s ease-in-out infinite; }
 @keyframes updglow { 50% { box-shadow: 0 0 4px rgba(184,132,255,.2); } }
 .modal .notes { white-space: pre-wrap; font-size: 13px; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; max-height: 40vh; overflow-y: auto; margin-bottom: 12px; }
+
+.list-ed .it.idle { opacity: .55; } .list-ed .it[data-always='1'] { border-left: 2px solid var(--acc2); padding-left: 6px; }

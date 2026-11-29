@@ -85,7 +85,7 @@ def set_user(patch):
 # ---------- bots ----------
 BOT_FIELDS = ['short', 'img_style', 'img_prompt', 'image', 'name', 'age', 'gender', 'identity', 'world', 'role', 'appearance',
               'personality', 'background', 'interaction', 'intro', 'greetings', 'game', 'modules', 'secrets', 'category', 'tags',
-              'examples', 'system_extra', 'note', 'lore', 'facts', 'card_extensions']
+              'examples', 'system_extra', 'note', 'lore', 'facts', 'card_extensions', 'description']
 MODULES = ['monologue', 'secret', 'style', 'affinity']
 
 
@@ -95,6 +95,7 @@ def blank_bot():
             'intro': '', 'greetings': [], 'game': '', 'modules': {'monologue': False, 'secret': False, 'style': False, 'affinity': False},
             'style': {'length': 'médio', 'person': '3ª', 'format': 'ações em *itálico*, falas entre aspas'},
             'secrets': [], 'category': '', 'tags': [], 'examples': '', 'system_extra': '', 'note': '', 'lore': [], 'facts': [],
+            'description': '',                      # texto livre do cartão (cartões de outros apps põem tudo aqui)
             'created': 0, 'updated': 0}
 
 
@@ -116,8 +117,10 @@ def clean_bot(b):
         if isinstance(e, dict) and str(e.get('text', '')).strip():
             keys = e.get('keys') or []
             if isinstance(keys, str): keys = [k.strip() for k in keys.split(',')]
-            lore.append({'keys': [str(k).strip().lower() for k in keys if str(k).strip()][:10], 'text': str(e['text'])[:3000]})
-    out['lore'] = lore[:100]
+            ks = [str(k).strip().lower() for k in keys if str(k).strip()][:10]
+            # sem palavra-chave e sem "sempre": fica guardada, mas inativa (dá para pôr palavras-chave no criador)
+            lore.append({'keys': ks, 'text': str(e['text'])[:6000], 'always': bool(e.get('always')), 'name': str(e.get('name') or '')[:80]})
+    out['lore'] = lore[:150]
     out['facts'] = [str(x)[:500] for x in (out['facts'] or []) if str(x).strip()][:40]
     if 'card_extensions' in b and isinstance(b['card_extensions'], dict):
         out['card_extensions'] = b['card_extensions']

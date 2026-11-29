@@ -186,6 +186,8 @@ $('#f-import').onchange = async e => {
     if (r.error) throw new Error(r.error);
     if (r.key) return chatsModal(r);                               // histórico de conversas: escolher o personagem
     toast(t('Importado: ') + r.name); location.hash = '#/criar/' + r.id;
+    const w = r.warnings || [], idle = (w.find(x => x.startsWith('lore:')) || '').slice(5);
+    if (w.includes('scripts') || idle) setTimeout(() => ask((w.includes('scripts') ? t('Este cartão foi feito para o RisuAI e usa recursos que só existem lá (scripts, variáveis de jogo, telas em HTML). O texto, o rosto e o lorebook foram importados; essas partes interativas foram removidas, então a história pode funcionar diferente.') + ' ' : '') + (idle ? t('{0} entradas do lorebook não têm palavra-chave (no app de origem, os scripts as ativavam) e ficaram inativas; dá para dar palavras-chave a elas em Histórias e mundo.', idle) : ''), 'OK'), 600);
   } catch (err) { toast(t('Não deu para importar: ') + err.message, 8000); }
 };
 /* histórico importado (RisuAI / SillyTavern): em qual personagem colocar as conversas */
@@ -506,11 +508,11 @@ async function creator(id) {
   fs(t('Catálogo'), cr, el('div', 'dim', t('Clique para adicionar ou tirar:')), tl);
   // mundo e avançado
   const loreBox = el('div', 'list-ed'), loreAdd = el('button', 'btn ghost sm', t('+ entrada')); loreAdd.type = 'button';
-  const loreRow = e => { const it = el('div', 'it'), k = el('input'), tx = el('textarea'); k.value = (e.keys || []).join(', '); k.placeholder = t('palavras-chave'); k.style.maxWidth = '200px'; tx.value = e.text || ''; tx.placeholder = t('O que o bot sabe quando o assunto aparece'); const x = el('button', 'btn ghost sm', '×'); x.type = 'button'; x.onclick = () => it.remove(); it.append(k, tx, x); loreBox.insertBefore(it, loreAdd); };
+  const loreRow = e => { const it = el('div', 'it' + (!(e.keys || []).length && !e.always ? ' idle' : '')); it.dataset.always = e.always ? '1' : ''; it.dataset.name = e.name || ''; if (e.always) it.title = t('Sempre ativa'); else if (!(e.keys || []).length && e.text) it.title = t('Inativa: sem palavra-chave'); const k = el('input'), tx = el('textarea'); k.value = (e.keys || []).join(', '); k.placeholder = t('palavras-chave'); k.style.maxWidth = '200px'; tx.value = e.text || ''; tx.placeholder = t('O que o bot sabe quando o assunto aparece'); const x = el('button', 'btn ghost sm', '×'); x.type = 'button'; x.onclick = () => it.remove(); it.append(k, tx, x); loreBox.insertBefore(it, loreAdd); };
   loreBox.append(loreAdd); loreAdd.onclick = () => loreRow({}); (b.lore || []).forEach(loreRow);
   const facts = listEditor(b.facts || [], t('Fato que o bot sempre lembra'));
   fs(t('Histórias e mundo'), el('div', 'dim', t('Entram no prompt só quando a palavra-chave aparece na conversa:')), loreBox, el('div', 'dim', t('Fatos fixos (sempre no prompt):')), facts.box);
-  const adv = fs(t('Avançado'), inp('examples', t('Exemplos de fala'), { area: 1, rows: 4, ph: '{{user}}: …\n{{char}}: …' }), inp('note', t('Lembrete periódico (author\'s note)'), { insp: false, area: 1, rows: 2, ph: t('Vazio = usa a personalidade') }), inp('system_extra', t('Instruções extras'), { insp: false, area: 1, rows: 3 }));
+  const adv = fs(t('Avançado'), inp('description', t('Descrição livre (cartões importados)'), { insp: false, area: 1, rows: 5 }), inp('examples', t('Exemplos de fala'), { area: 1, rows: 4, ph: '{{user}}: …\n{{char}}: …' }), inp('note', t('Lembrete periódico (author\'s note)'), { insp: false, area: 1, rows: 2, ph: t('Vazio = usa a personalidade') }), inp('system_extra', t('Instruções extras'), { insp: false, area: 1, rows: 3 }));
   // barra de salvar
   const bar = el('div', 'savebar'), save = el('button', 'btn', t('Salvar')), go = el('button', 'btn ghost', t('Salvar e conversar'));
   if (id) { const del = el('button', 'btn red', t('Apagar bot')); del.onclick = async () => { if (await delBot(b)) location.hash = '#/'; }; bar.append(del);
@@ -523,7 +525,7 @@ async function creator(id) {
     o.style = { length: sLen.value, person: sPer.value, format: sFmt.value };
     o.secrets = [...secBox.querySelectorAll('.it')].map(it => ({ text: it.children[0].value.trim(), level: +it.children[1].value })).filter(s => s.text);
     o.category = cat.value; o.tags = tags.value.split(',').map(s => s.trim()).filter(Boolean);
-    o.lore = [...loreBox.querySelectorAll('.it')].map(it => ({ keys: it.children[0].value.split(',').map(s => s.trim()).filter(Boolean), text: it.children[1].value.trim() })).filter(e => e.text && e.keys.length);
+    o.lore = [...loreBox.querySelectorAll('.it')].map((it, i) => ({ keys: it.children[0].value.split(',').map(s => s.trim()).filter(Boolean), text: it.children[1].value.trim(), always: it.dataset.always === '1', name: it.dataset.name || '' })).filter(e => e.text);
     o.facts = facts.get(); return o;
   };
   const doSave = async () => { const o = collect(); if (!o.name.trim()) { toast('Dê um nome ao bot'); F.name.focus(); return null; } const r = await api(id ? '/api/bots/' + id : '/api/bots', { method: 'POST', body: o }); toast('Salvo'); return r; };

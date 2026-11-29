@@ -46,11 +46,12 @@ def subst(s, b, per):
 
 
 def lore_hits(b, text, limit=5):
-    t = (text or '').lower(); out = []
+    t = (text or '').lower(); out = [e['text'] for e in (b.get('lore') or []) if e.get('always')][:8]   # "sempre ativas" + as da conversa
     for e in b.get('lore') or []:
+        if e.get('always'): continue
         if any(k and k in t for k in e.get('keys', [])):
             out.append(e['text'])
-        if len(out) >= limit: break
+        if len(out) >= limit + 8: break
     return out
 
 
@@ -71,6 +72,8 @@ def system_prompt(b, c, cfg, recalled=None, lore=None):
              (L('Mundo', 'World'), b.get('world')), (L('Papel', 'Role'), b.get('role')), (L('Aparência', 'Appearance'), b.get('appearance')), (L('Personalidade', 'Personality'), b.get('personality')),
              (L('Passado', 'Background'), b.get('background')), (L('Estilo de interação', 'Interaction style'), b.get('interaction'))]
     P.append(L("## Ficha de {{char}}\n", "## {{char}}'s sheet\n") + '\n'.join(f"- {k}: {v}" for k, v in ficha if str(v or '').strip()))
+    if b.get('description'):
+        P.append(L("## Sobre {{char}} e a história\n", "## About {{char}} and the story\n") + b['description'])
     if b.get('intro'):
         P.append(L("## Cena inicial\n", "## Opening scene\n") + b['intro'])
     voce = [(L('Nome', 'Name'), per.get('name')), (L('Gênero', 'Gender'), per.get('gender')), (L('Idade', 'Age'), per.get('age')),

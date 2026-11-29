@@ -244,6 +244,7 @@ def save_image(data, ext):
 def to_card(b):
     desc = '\n'.join(f"{k}: {v}" for k, v in [('Idade', b['age']), ('Gênero', b['gender']), ('Identidade', b['identity']), ('Mundo', b['world']),
                                               ('Papel', b['role']), ('Aparência', b['appearance']), ('Passado', b['background'])] if v)
+    if b.get('description'): desc = (desc + '\n\n' + b['description']).strip()
     gs = b.get('greetings') or []
     return {'spec': 'chara_card_v2', 'spec_version': '2.0', 'data': {
         'name': b['name'], 'description': desc, 'personality': b['personality'], 'scenario': b['intro'],
@@ -308,27 +309,68 @@ def card_from_charx(raw):
     return card, img
 
 
+RISU_BLOCKS = re.compile(r'<(form|select|style|script|button|input|textarea)\b[^>]*>.*?</\1>|<(input|img)\b[^>]*>', re.S | re.I)
+
+
+def clean_text(x):
+    """tira o que só funciona em outros apps: macros/scripts {{…}} (menos {{user}}/{{char}}), HTML e formulários"""
+    s = str(x or '')
+    if '{{' in s:
+        for _ in range(12):                                     # macros aninhadas: tira de dentro para fora
+            n = re.sub(r'\{\{(?!user\}\}|char\}\})[^{}]*\}\}', '', s)
+            if n == s: break
+            s = n
+    if '<' in s:
+        s = RISU_BLOCKS.sub('', s)
+        s = re.sub(r'<br\s*/?>|</(div|p|summary|li|h\d)>', '\n', s, flags=re.I)
+        s = re.sub(r'<[^>]+>', '', s)
+        import html as _h; s = _h.unescape(s)
+    s = '\n'.join(l.strip() for l in s.splitlines())
+    return re.sub(r'\n{3,}', '\n\n', s).strip()
+
+
 def from_card(card):
     if not isinstance(card, dict) or not isinstance(card.get('data', card), dict) or not (card.get('data', card).get('name') or card.get('name')):
         raise NotOniria('não é um cartão de personagem')
     d = card.get('data', card)
-    ext = (d.get('extensions') or {}).get('dreemy_like')
-    b = store.blank_bot()
+    exts = d.get('extensions') or {}
+    ext = exts.get('dreemy_like')
+    b = store.blank_bot(); warn = []
     if ext:
         b.update(ext)
     else:
-        b['appearance'] = d.get('description', '')
-        b['intro'] = d.get('scenario', '')
-        b['short'] = (d.get('creator_notes') or d.get('description') or '')[:160]
+        b['description'] = clean_text(d.get('description', ''))
+        b['intro'] = clean_text(d.get('scenario', ''))
+        first = next((l.strip('#*` _-') for l in (clean_text(d.get('creator_notes')) + '\n' + b['description']).splitlines() if len(l.strip('#*` _-')) > 15), '')
+        b['short'] = first[:160]
         b['tags'] = d.get('tags') or []
     b['name'] = d.get('name', '') or 'Sem nome'
-    b['personality'] = d.get('personality', '') or b['personality']
-    b['greetings'] = [x for x in [d.get('first_mes', '')] + list(d.get('alternate_greetings') or []) if x]
-    b['examples'] = d.get('mes_example', '')
-    b['system_extra'] = d.get('system_prompt', '')
-    b['note'] = d.get('post_history_instructions', '')
+    b['personality'] = clean_text(d.get('personality', '')) or b['personality']
+    b['greetings'] = [g for g in (clean_text(x) for x in [d.get('first_mes', '')] + list(d.get('alternate_greetings') or [])) if g]
+    b['examples'] = clean_text(d.get('mes_example', ''))
+    b['system_extra'] = clean_text(d.get('system_prompt', ''))
+    dp = (exts.get('depth_prompt') or {}).get('prompt') or ''
+    b['note'] = clean_text(d.get('post_history_instructions', '') or dp)
     book = d.get('character_book') or {}
-    b['lore'] = [{'keys': e.get('keys') or [], 'text': e.get('content', '')} for e in (book.get('entries') or []) if e.get('content')]
+    lore = []
+    for e in book.get('entries') or []:
+        keys = [k for k in (e.get('keys') or []) if k and not str(k).startswith('')]     # folder:… = pasta do RisuAI
+        text = clean_text(e.get('content', ''))
+        if text and e.get('enabled', True) and not any(str(k).startswith('\uf000') for k in (e.get('keys') or [])):
+            lore.append({'keys': keys, 'text': text, 'always': bool(e.get('constant')), 'name': e.get('name') or e.get('comment') or ''})
+    b['lore'] = lore
+    # rosto embutido (cartões V3 trazem em data.assets como data: URI)
+    for a in d.get('assets') or []:
+        uri = str(a.get('uri') or '')
+        if a.get('type') == 'icon' and uri.startswith('data:') and ',' in uri:
+            raw = base64.b64decode(uri.split(',', 1)[1]); ext_ = '.webp' if raw[8:12] == b'WEBP' else '.png' if raw[:4] == b'\x89PNG' else '.jpg'
+            b['image'] = save_image(raw, ext_); break
+    risu = exts.get('risuai') or {}
+    if risu.get('customScripts') or risu.get('triggerscript') or risu.get('backgroundHTML') or '{{#' in str(d.get('first_mes', '')) or '<form' in str(d.get('first_mes', '')):
+        warn.append('scripts')
+    idle = sum(1 for e in lore if not e['keys'] and not e['always'])
+    if idle: warn.append('lore:' + str(idle))
+    b['_warn'] = warn
     return b
 
 
@@ -579,6 +621,7 @@ class H(BaseHTTPRequestHandler):
                 raw = self.body(); fname = urllib.parse.unquote(self.headers.get('X-Filename') or '')
                 bad = 'Formato não reconhecido: o arquivo não é um personagem (cartão .png, .json V2/V3 ou .charx) nem um histórico de conversas (RisuAI ou SillyTavern).'
                 try:
+                    b = None
                     if raw[:8] == b'\x89PNG\r\n\x1a\n':
                         t = png_text_chunks(raw)
                         if not (t.get('ccv3') or t.get('chara')): return self.send_json({'error': 'Essa imagem não tem ficha de personagem dentro (não é um cartão).'}, 400)
@@ -595,7 +638,8 @@ class H(BaseHTTPRequestHandler):
                         try: b = from_card(json.loads(raw))
                         except ValueError: return self.send_json({'error': bad}, 400)
                 except NotOniria: return self.send_json({'error': bad}, 400)
-                return self.send_json(store.save_bot(b))
+                warn = b.pop('_warn', []); saved = store.save_bot(b)
+                return self.send_json(dict(saved, warnings=warn))
             if p == '/api/import/chats':                         # coloca o histórico lido num personagem (existente ou novo, só com o nome)
                 d = self.jbody(); chats = PENDING.pop(d.get('key', ''), None)
                 if chats is None: return self.send_json({'error': 'Importação expirou; escolha o arquivo de novo.'}, 400)
