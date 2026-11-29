@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Oniria — servidor local (só biblioteca padrão). Página em http://127.0.0.1:8095
 Fala com o llama-server (chat, porta 8090; embeddings, 8091) e com o ComfyUI (8188) para os rostos."""
-import base64, json, math, os, random, re, sys, threading, time, urllib.request, urllib.error, urllib.parse, zlib, struct
+import base64, io, json, math, os, random, re, sys, threading, time, urllib.request, urllib.error, urllib.parse, zlib, struct
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs
 
@@ -255,8 +255,63 @@ def to_card(b):
                                                          'background', 'interaction', 'intro', 'game', 'modules', 'style', 'secrets', 'category', 'tags', 'facts')}}}}
 
 
+# ---------- importar: personagens (PNG, JSON V2/V3, .charx) e históricos de conversa (RisuAI, SillyTavern) ----------
+class NotOniria(ValueError): pass
+PENDING = {}                                  # históricos lidos, esperando a escolha do personagem
+
+
+def parse_chats(raw, fname=''):
+    """lista de conversas [{'title', 'msgs': [{'role','text'}]}] se o arquivo for um histórico; None se não for"""
+    txt = raw.decode('utf-8', errors='replace').strip()
+    # RisuAI: {"type": "risuAllChats" | "risuChat", "data": …}
+    try: j = json.loads(txt)
+    except ValueError: j = None
+    if isinstance(j, dict) and str(j.get('type', '')).lower().startswith('risu') and 'chat' in str(j.get('type', '')).lower():
+        chats = j['data'] if isinstance(j.get('data'), list) else [j.get('data')]
+        out = []
+        for c in chats:
+            if not isinstance(c, dict): continue
+            msgs = [{'role': 'bot' if m.get('role') in ('char', 'assistant', 'bot') else 'user', 'text': str(m.get('data') or m.get('content') or '')}
+                    for m in c.get('message') or [] if isinstance(m, dict) and (m.get('data') or m.get('content'))]
+            if msgs: out.append({'title': c.get('name') or 'Chat', 'msgs': msgs})
+        return out
+    # SillyTavern: .jsonl (1ª linha = cabeçalho com character_name; depois mensagens com "mes" e "is_user")
+    lines = [l for l in txt.splitlines() if l.strip()]
+    if len(lines) >= 1 and j is None:
+        try: rows = [json.loads(l) for l in lines]
+        except ValueError: rows = []
+        msgs = [{'role': 'user' if m.get('is_user') else 'bot', 'text': str(m['mes'])} for m in rows if isinstance(m, dict) and 'mes' in m]
+        if msgs:
+            head = rows[0] if isinstance(rows[0], dict) else {}
+            return [{'title': head.get('character_name') or 'Chat', 'msgs': msgs, 'char': head.get('character_name')}]
+    return None
+
+
+def chat_owner_name(fname, chats):
+    n = (chats[0].get('char') if chats and chats[0].get('char') else '') or os.path.basename(fname or '')
+    n = re.sub(r'(_all_chats|_chat|_chats)?[_ -]*\d{4}-\d{2}-\d{2}T.*$', '', n)
+    n = re.sub(r'\.(json|jsonl)$', '', n, flags=re.I).strip(' _-')
+    return n or 'Personagem'
+
+
+def card_from_charx(raw):
+    """RisuAI .charx: zip com card.json (V3) e as imagens em assets/"""
+    import zipfile
+    z = zipfile.ZipFile(io.BytesIO(raw)); names = z.namelist()
+    if 'card.json' not in names: raise NotOniria('charx sem card.json')
+    card = json.loads(z.read('card.json').decode('utf-8'))
+    img = None
+    for n in names:
+        if n.lower().startswith('assets/') and n.lower().endswith(('.png', '.webp', '.jpg', '.jpeg')) and ('icon' in n.lower() or img is None):
+            img = (n, z.read(n))
+            if 'icon' in n.lower(): break
+    return card, img
+
+
 def from_card(card):
-    d = card.get('data', card) if isinstance(card, dict) else {}
+    if not isinstance(card, dict) or not isinstance(card.get('data', card), dict) or not (card.get('data', card).get('name') or card.get('name')):
+        raise NotOniria('não é um cartão de personagem')
+    d = card.get('data', card)
     ext = (d.get('extensions') or {}).get('dreemy_like')
     b = store.blank_bot()
     if ext:
@@ -378,7 +433,9 @@ ERR_EN = [('conversa não existe', 'chat not found'), ('não encontrado', 'not f
           ('id inválido', 'invalid id'), ('O bot precisa de nome', 'The bot needs a name'), ('o ComfyUI só enxerga imagens na pasta models/checkpoints dele: escolha "Mover"', 'ComfyUI only sees images in its models/checkpoints folder: choose "Move"'),
           ('o modelo precisa ser um arquivo .gguf', 'the model must be a .gguf file'), ('tipo inválido', 'invalid type'), ('campo inválido', 'invalid field'),
           ('a pasta tem mudanças locais no código (pasta de desenvolvimento?); atualize com git', 'the folder has local code changes (development copy?); update with git'),
-          ('git pull falhou: ', 'git pull failed: '), ('o pacote baixado não parece ser o Oniria', "the downloaded package doesn't look like Oniria"),
+          ('git pull falhou: ', 'git pull failed: '),
+          ('Formato não reconhecido: o arquivo não é um personagem (cartão .png, .json V2/V3 ou .charx) nem um histórico de conversas (RisuAI ou SillyTavern).', 'Unrecognized format: the file is neither a character (.png card, V2/V3 .json or .charx) nor a chat history (RisuAI or SillyTavern).'),
+          ('Essa imagem não tem ficha de personagem dentro (não é um cartão).', 'This image has no character sheet inside (it is not a card).'), ('Importação expirou; escolha o arquivo de novo.', 'Import expired; choose the file again.'), ('o pacote baixado não parece ser o Oniria', "the downloaded package doesn't look like Oniria"),
           ('o Stable Diffusion WebUI não respondeu em', 'Stable Diffusion WebUI did not answer at'), ('(abra-o com --api)', '(start it with --api)'),
           ('nenhum programa de imagens configurado (menu do modelo → Imagens); dá para enviar uma imagem pronta', 'no image program set up (model menu → Images); you can upload a ready-made image instead')]
 
@@ -519,13 +576,35 @@ class H(BaseHTTPRequestHandler):
             if p == '/api/bots': return self.send_json(store.save_bot(self.jbody()))
             if re.fullmatch(r'/api/bots/[a-z0-9_-]+', p): return self.send_json(store.save_bot(self.jbody(), p.split('/')[3]))
             if p == '/api/import':
-                raw = self.body()
-                if raw[:8] == b'\x89PNG\r\n\x1a\n':
-                    t = png_text_chunks(raw); card = json.loads(base64.b64decode(t.get('ccv3') or t['chara']).decode('utf-8'))
-                    b = from_card(card); b['image'] = save_image(raw, '.png')
-                else:
-                    b = from_card(json.loads(raw))
+                raw = self.body(); fname = urllib.parse.unquote(self.headers.get('X-Filename') or '')
+                bad = 'Formato não reconhecido: o arquivo não é um personagem (cartão .png, .json V2/V3 ou .charx) nem um histórico de conversas (RisuAI ou SillyTavern).'
+                try:
+                    if raw[:8] == b'\x89PNG\r\n\x1a\n':
+                        t = png_text_chunks(raw)
+                        if not (t.get('ccv3') or t.get('chara')): return self.send_json({'error': 'Essa imagem não tem ficha de personagem dentro (não é um cartão).'}, 400)
+                        card = json.loads(base64.b64decode(t.get('ccv3') or t['chara']).decode('utf-8'))
+                        b = from_card(card); b['image'] = save_image(raw, '.png')
+                    elif raw[:2] == b'PK':
+                        card, img = card_from_charx(raw); b = from_card(card)
+                        if img: b['image'] = save_image(img[1], os.path.splitext(img[0])[1].lower())
+                    else:
+                        chats = parse_chats(raw, fname)
+                        if chats is not None:                      # histórico: a página pergunta em qual personagem colocar
+                            key = store.new_id('h'); PENDING[key] = chats
+                            return self.send_json({'chats': len(chats), 'msgs': sum(len(c['msgs']) for c in chats), 'key': key, 'name': chat_owner_name(fname, chats)})
+                        try: b = from_card(json.loads(raw))
+                        except ValueError: return self.send_json({'error': bad}, 400)
+                except NotOniria: return self.send_json({'error': bad}, 400)
                 return self.send_json(store.save_bot(b))
+            if p == '/api/import/chats':                         # coloca o histórico lido num personagem (existente ou novo, só com o nome)
+                d = self.jbody(); chats = PENDING.pop(d.get('key', ''), None)
+                if chats is None: return self.send_json({'error': 'Importação expirou; escolha o arquivo de novo.'}, 400)
+                bid = d.get('bot') or store.save_bot(dict(store.blank_bot(), name=str(d.get('name') or 'Personagem')[:80]))['id']
+                ids = []
+                for c in chats:
+                    ch = store.new_chat(bid); ch['msgs'] = [m for m in ch['msgs'] if m['role'] == 'intro'] + c['msgs']; ch['title'] = c['title']
+                    store.save_chat(ch); ids.append(ch['id'])
+                return self.send_json({'bot': bid, 'chats': ids})
             if p == '/api/upload':
                 raw = self.body(); ext = '.png' if raw[:4] == b'\x89PNG' else '.webp' if raw[8:12] == b'WEBP' else '.jpg'
                 return self.send_json({'image': save_image(raw, ext)})

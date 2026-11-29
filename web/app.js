@@ -32,8 +32,9 @@ const S = { bots: [], cat: '', tag: '', q: '', status: {}, chat: null, bot: null
 /* texto do bot: *ações* em itálico e "falas" destacadas, sem HTML do modelo */
 function rich(text) {
   const frag = document.createDocumentFragment();
-  const re = /(\*[^*\n]+\*|"[^"\n]+"|“[^”\n]+”)/g; let i = 0, m;
-  while ((m = re.exec(text))) { if (m.index > i) frag.append(text.slice(i, m.index)); const t = m[0]; frag.append(t[0] === '*' ? el('em', '', t.slice(1, -1)) : el('q', '', t.slice(1, -1))); i = m.index + t.length; }
+  const re = /(\*\*[^*\n]+\*\*|\*[^*\n]+\*|"[^"\n]+"|“[^”\n]+”)/g; let i = 0, m;   // **negrito**, *ação*, "fala"
+  while ((m = re.exec(text))) { if (m.index > i) frag.append(text.slice(i, m.index)); const t = m[0];
+    frag.append(t.startsWith('**') ? el('strong', '', t.slice(2, -2)) : t[0] === '*' ? el('em', '', t.slice(1, -1)) : el('q', '', t.slice(1, -1))); i = m.index + t.length; }
   if (i < text.length) frag.append(text.slice(i)); return frag;
 }
 
@@ -160,6 +161,7 @@ function importHelp() {
     <li><b>chub.ai</b> (Character Hub): open the character → <i>Download</i> → choose <b>PNG</b> (or JSON V2).</li>
     <li><b>SillyTavern</b>: your characters live in <code>SillyTavern/data/default-user/characters/</code> (.png files).</li>
     <li>Other apps and sites that export "Character Card V2" or "Tavern card" (RisuAI, Agnai, Backyard, etc.).</li>
+    <li><b>RisuAI</b>: characters as <b>.charx</b> or <b>.png</b>. Chat histories (RisuAI .json, SillyTavern .jsonl) work too: the app asks which character they belong to.</li>
   </ul>
   <p><b>How:</b> download the file → click <b>Choose file</b> below → the bot opens in the creator so you can review it (translate, turn on modules, pick a category) and save.</p>
   <p class="dim">Card fields: name, description → appearance, personality, scenario → intro text, first message and alternates → opening lines, example dialogue, lorebook → lore.</p>` : `<h2>Importar bot</h2>
@@ -169,6 +171,7 @@ function importHelp() {
     <li><b>chub.ai</b> (Character Hub): abra o personagem → botão de <i>Download</i> → escolha <b>PNG</b> (ou JSON V2).</li>
     <li><b>SillyTavern</b>: os seus personagens ficam em <code>SillyTavern/data/default-user/characters/</code> (arquivos .png).</li>
     <li>Outros apps/sites que exportam "Character Card V2" ou "Tavern card" (RisuAI, Agnai, Backyard, etc.).</li>
+    <li><b>RisuAI</b>: personagens em <b>.charx</b> ou <b>.png</b>. Históricos de conversa (.json do RisuAI, .jsonl do SillyTavern) também entram: o app pergunta em qual personagem colocar.</li>
   </ul>
   <p><b>Como:</b> baixe o arquivo → clique em <b>Escolher arquivo</b> abaixo → o bot abre no criador para você revisar (traduzir, ligar módulos, escolher categoria) e salvar.</p>
   <p class="dim">Campos do cartão: nome, descrição → aparência, personalidade, cenário → texto introdutório, primeira mensagem e alternativas → frases iniciais, exemplos de fala, lorebook → histórias.</p>`;
@@ -178,9 +181,23 @@ function importHelp() {
 async function delBot(b) { if (!(await ask(t('Apagar "{0}" e todas as conversas?', b.name), t('Apagar'), true))) return false; await api('/api/bots/' + b.id, { method: 'DELETE' }); toast('Apagado'); return true; }
 $('#f-import').onchange = async e => {
   const f = e.target.files[0]; if (!f) return; e.target.value = '';
-  try { const b = await fetch('/api/import', { method: 'POST', body: await f.arrayBuffer() }).then(r => r.json()); if (b.error) throw new Error(b.error); toast('Importado: ' + b.name); location.hash = '#/criar/' + b.id; }
-  catch (err) { toast('Não deu para importar: ' + err.message); }
+  try {
+    const r = await fetch('/api/import', { method: 'POST', headers: { 'X-Filename': encodeURIComponent(f.name) }, body: await f.arrayBuffer() }).then(r => r.json());
+    if (r.error) throw new Error(r.error);
+    if (r.key) return chatsModal(r);                               // histórico de conversas: escolher o personagem
+    toast(t('Importado: ') + r.name); location.hash = '#/criar/' + r.id;
+  } catch (err) { toast(t('Não deu para importar: ') + err.message, 8000); }
 };
+/* histórico importado (RisuAI / SillyTavern): em qual personagem colocar as conversas */
+async function chatsModal(r) {
+  const bots = await api('/api/bots'); const bg = el('div', 'modal-bg'), m = el('div', 'modal'); bg.append(m); document.body.append(bg);
+  m.append(el('h2', '', t('Histórico de conversas')), el('p', 'dim', t('Este arquivo traz {0} conversa(s) com {1} mensagens, mas não a ficha do personagem. Em qual personagem colocar?', r.chats, r.msgs)));
+  const list = el('div', 'pk-list'); m.append(list);
+  const send = async body => { try { const x = await api('/api/import/chats', { method: 'POST', body: Object.assign({ key: r.key }, body) }); bg.remove(); toast(t('Conversas importadas')); location.hash = '#/chat/' + x.chats[0]; } catch (e) { toast(e.message, 6000); } };
+  const nb = el('button', 'pk-it file'); nb.append(el('span', '', '✦  ' + t('Criar personagem "{0}" (só com o nome)', r.name))); nb.onclick = () => send({ name: r.name }); list.append(nb);
+  bots.forEach(b => { const it = el('button', 'pk-it'); it.append(el('span', '', b.name)); it.onclick = () => send({ bot: b.id }); list.append(it); });
+  const row = el('div', 'row'), no = el('button', 'btn ghost', t('Cancelar')); no.onclick = () => bg.remove(); row.append(no); m.append(row);
+}
 
 /* ---------- explorar ---------- */
 async function explore() {
