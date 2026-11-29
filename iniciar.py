@@ -32,7 +32,7 @@ def main():
     print(f'Oniria aberto em {URL}  (Ctrl+C para desligar)')
     if not os.environ.get('ONIRIA_NOBROWSER'): webbrowser.open(URL)
     try:
-        while proc is None or proc.poll() is None: time.sleep(1)
+        while (proc.poll() is None) if proc else up(): time.sleep(1)   # servidor já aberto antes: acompanha até ele desligar
     except KeyboardInterrupt:
         pass
     finally:

@@ -297,6 +297,58 @@ def png_with_card(png, card):
     return png[:end] + chunk + png[end:]
 
 
+# ---------- inspiração: o modelo completa um campo do criador usando o resto da ficha como contexto ----------
+INSP_FIELDS = [('name', 'Nome', 'Name'), ('age', 'Idade', 'Age'), ('gender', 'Gênero', 'Gender'), ('identity', 'Identidade', 'Identity'), ('world', 'Mundo', 'World'),
+               ('role', 'Papel na história com o usuário', 'Role in the story with the user'), ('appearance', 'Aparência', 'Appearance'), ('personality', 'Personalidade', 'Personality'),
+               ('background', 'Passado', 'Background'), ('interaction', 'Estilo de interação', 'Interaction style'), ('intro', 'Texto introdutório', 'Intro text'),
+               ('game', 'Regras especiais', 'Special rules'), ('short', 'Descrição curta', 'Short description'), ('category', 'Categoria', 'Category'), ('tags', 'Tags', 'Tags')]
+INSP_ASK = {
+    'name': ('só um nome próprio para o personagem (nome e, se fizer sentido, sobrenome)', 'only a proper name for the character (first name and, if it fits, a surname)'),
+    'age': ('só a idade, um número (adulto)', 'only the age, a number (adult)'),
+    'identity': ('quem é: profissão, título, espécie ou posição social, em 1 frase', 'who they are: job, title, species or social position, in 1 sentence'),
+    'world': ('onde e quando vive: lugar, época e clima do mundo, em 1–2 frases', 'where and when they live: place, era and mood of the world, in 1–2 sentences'),
+    'role': ('que papel tem na história com {{user}} (como se conheceram ou por que estão juntos), em 1 frase, usando {{user}}', 'their role in the story with {{user}} (how they met or why they are together), in 1 sentence, using {{user}}'),
+    'appearance': ('aparência física: corpo, rosto, cabelo, olhos, roupas e detalhes marcantes, em 2–3 frases', 'physical appearance: body, face, hair, eyes, clothes and striking details, in 2–3 sentences'),
+    'personality': ('personalidade: traços, temperamento, desejos, medos e manias, em 2–3 frases', 'personality: traits, temper, desires, fears and quirks, in 2–3 sentences'),
+    'background': ('passado: história de vida e acontecimentos que moldaram quem é hoje, em 3–4 frases', 'background: life story and events that shaped who they are now, in 3–4 sentences'),
+    'interaction': ('como trata {{user}}, como fala (tom, vocabulário) e reações típicas, em 1–2 frases', 'how they treat {{user}}, how they talk (tone, vocabulary) and typical reactions, in 1–2 sentences'),
+    'intro': ('texto do narrador que abre a cena: onde estão, o que acontece e o clima, em 2–3 frases na 3ª pessoa', "narrator text that opens the scene: where they are, what is happening and the mood, in 2–3 sentences in third person"),
+    'greeting': ('a primeira mensagem do personagem para {{user}}: uma ação entre *asteriscos* e uma fala entre aspas, no jeito dele', "the character's first message to {{user}}: an action between *asterisks* and a line in quotes, in their own voice"),
+    'game': ('regras especiais da história: uma mecânica de RP que torna a conversa interessante (como o personagem reage às escolhas de {{user}}, segredos, níveis, provas), em 2–4 frases', "special story rules: a roleplay mechanic that makes the chat interesting (how the character reacts to {{user}}'s choices, secrets, levels, tests), in 2–4 sentences"),
+    'short': ('uma descrição curta e chamativa para o card, em 1 frase', 'a short, catchy card description, in 1 sentence'),
+    'examples': ('3 exemplos curtos de diálogo no formato "{{user}}: …" e "{{char}}: …", mostrando o jeito de falar', '3 short dialogue examples in the format "{{user}}: …" and "{{char}}: …", showing how they talk'),
+    'img_prompt': ('tags de imagem em INGLÊS no estilo Danbooru/Stable Diffusion para um retrato do personagem, separadas por vírgula (ex.: 1girl, adult woman, long black hair, grey eyes, victorian dress); só tags, sem frases', 'image tags in ENGLISH, Danbooru/Stable Diffusion style, for a portrait of the character, comma separated (e.g.: 1girl, adult woman, long black hair, grey eyes, victorian dress); tags only, no sentences'),
+}
+
+
+def inspire(field, b):
+    if field not in INSP_ASK: raise ValueError('campo inválido')
+    en = store.config().get('lang') == 'en'; i = 1 if en else 0
+    known = [f"- {(en_l if en else pt_l)}: {', '.join(b[k]) if isinstance(b.get(k), list) else b.get(k)}" for k, pt_l, en_l in INSP_FIELDS
+             if k != field and b.get(k) and str(b.get(k)).strip()]
+    gs = [g for g in (b.get('greetings') or []) if str(g).strip()]
+    if gs and field != 'greeting': known.append(('- Frase inicial: ' if not en else '- Opening line: ') + gs[0][:300])
+    cur = str(b.get(field) or '').strip() if field != 'greeting' else ''
+    sysm = ('Você ajuda a criar personagens para roleplay de ficção (adultos, sem limites de tema). Responda só com o conteúdo pedido, sem título, sem rótulo, '
+            'sem aspas em volta e sem comentários. Escreva em português do Brasil, a não ser que o pedido diga outra língua. Seja coerente com tudo o que já existe na ficha '
+            'e criativo no que falta.') if not en else            ('You help create characters for fiction roleplay (adults, no topic limits). Reply only with the requested content: no title, no label, no surrounding quotes '
+            'and no comments. Write in English unless the request says otherwise. Stay consistent with everything already in the sheet and be creative with what is missing.')
+    ask = INSP_ASK[field][i]
+    head = 'Ficha até agora:' if not en else 'Sheet so far:'
+    empty = '(vazia: invente um personagem original)' if not en else '(empty: invent an original character)'
+    user = head + '\n' + ('\n'.join(known) if known else empty) + '\n\n' + ('Escreva ' if not en else 'Write ') + ask + '.'
+    if cur: user += '\n' + ('Versão atual (melhore e complete, mantendo a ideia): ' if not en else 'Current version (improve and complete it, keeping the idea): ') + cur
+    cfg = store.config()
+    body = dict(sampling(cfg), messages=[{'role': 'system', 'content': sysm}, {'role': 'user', 'content': user}], max_tokens=400, stream=False, temperature=0.95)
+    with llm_post('/v1/chat/completions', body) as r:
+        out = json.load(r)['choices'][0]['message']['content'].strip()
+    out = re.sub(r'^\s*(\*\*)?[^\n:]{1,30}:\s*(\*\*)?\s*(?=\S)', '', out) if field not in ('examples', 'greeting') else out   # tira "Passado:" se o modelo puser rótulo
+    if field in ('name', 'age', 'short', 'identity', 'role') and len(out) > 2 and out[0] in '"“' and out[-1] in '"”': out = out[1:-1]
+    if field == 'age': out = (re.findall(r'\d+', out) or [''])[0]
+    if field == 'name': out = out.split('\n')[0].strip(' .')
+    return out.strip()
+
+
 # ---------- bots de exemplo: na primeira vez, no idioma da interface ----------
 def import_examples(lang):
     cfg = store.config()
@@ -324,7 +376,7 @@ ERR_EN = [('conversa não existe', 'chat not found'), ('não encontrado', 'not f
           ('o ComfyUI terminou sem imagem', 'ComfyUI finished without an image'), ('o pacote não tem llama-server', 'the package has no llama-server'), ('arquivo não encontrado', 'file not found'),
           ('Bot não existe', 'Bot not found'), ('escolha antes a pasta do ComfyUI', 'choose the ComfyUI folder first'), ('essa pasta não tem o main.py do ComfyUI', "this folder doesn't have ComfyUI's main.py"),
           ('id inválido', 'invalid id'), ('O bot precisa de nome', 'The bot needs a name'), ('o ComfyUI só enxerga imagens na pasta models/checkpoints dele: escolha "Mover"', 'ComfyUI only sees images in its models/checkpoints folder: choose "Move"'),
-          ('o modelo precisa ser um arquivo .gguf', 'the model must be a .gguf file'), ('tipo inválido', 'invalid type'),
+          ('o modelo precisa ser um arquivo .gguf', 'the model must be a .gguf file'), ('tipo inválido', 'invalid type'), ('campo inválido', 'invalid field'),
           ('o Stable Diffusion WebUI não respondeu em', 'Stable Diffusion WebUI did not answer at'), ('(abra-o com --api)', '(start it with --api)'),
           ('nenhum programa de imagens configurado (menu do modelo → Imagens); dá para enviar uma imagem pronta', 'no image program set up (model menu → Images); you can upload a ready-made image instead')]
 
@@ -434,6 +486,8 @@ class H(BaseHTTPRequestHandler):
                 if d['kind'] == 'model': threading.Thread(target=lambda: engine._safe(engine.start_llm), daemon=True).start()
                 if d['kind'] == 'emb': threading.Thread(target=engine.start_emb, daemon=True).start()
                 return self.send_json(res)
+            if p == '/api/inspire':
+                d = self.jbody(); return self.send_json({'text': inspire(d.get('field', ''), d.get('bot') or {})})
             if p == '/api/ckpt': store.set_config({'comfy_ckpt': self.jbody().get('name', '')}); return self.send_json({'ok': True})
             if p == '/api/imgbackend':
                 d = self.jbody(); patch = {'img_backend': d.get('backend', '') if d.get('backend') in ('', 'comfy', 'sd') else ''}

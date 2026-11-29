@@ -277,6 +277,17 @@ async function act(kind, body) {
 
 /* painel lateral: rosto, nome, descrição; modelo, memória, histórias, afinidade, você */
 function sec(title, open) { const d = el('details', 'sec'); d.open = !!open; d.append(el('summary', '', title)); const body = el('div'); d.append(body); return [d, body]; }
+/* gênero: lista masculino / feminino / outro (outro abre um campo para especificar) */
+const GENDERS = () => [t('Masculino'), t('Feminino'), t('Outro')];
+const G_ALIAS = { 0: /^(masculino|male|homem|man|m)$/i, 1: /^(feminino|female|mulher|woman|f)$/i };
+function genderField(value) {
+  const box = el('div', 'gsel'), sel = el('select'), other = el('input'); other.placeholder = t('Especifique (opcional)');
+  sel.append(new Option('—', '')); GENDERS().forEach(g => sel.append(new Option(g, g)));
+  const v = String(value || '').trim(); let idx = [0, 1].find(i => G_ALIAS[i].test(v));
+  if (idx != null) sel.value = GENDERS()[idx]; else if (v && v.toLowerCase() !== t('Outro').toLowerCase()) { sel.value = t('Outro'); other.value = v; } else sel.value = v ? t('Outro') : '';
+  const sync = () => { other.hidden = sel.value !== t('Outro'); }; sel.onchange = sync; sync(); box.append(sel, other);
+  return { node: box, get value() { return sel.value === t('Outro') ? (other.value.trim() || t('Outro')) : sel.value; } };
+}
 function field(label, input) { const l = el('label', 'f'); l.append(el('span', '', label), input); return l; }
 function drawPanel(right) {
   if (!right) return; const b = S.bot, c = S.chat, st = c.state || {}, keep = [...right.querySelectorAll('details.sec')].map(d => d.open); right.innerHTML = '';
@@ -298,7 +309,7 @@ function drawPanel(right) {
   }
   // você
   { const [d, body] = sec(t('Você'), o(false)), per = c.persona || {}, inputs = {};
-    [['name', t('Nome')], ['gender', t('Gênero')], ['age', t('Idade')], ['relation', t('Relação com {0}', b.name)]].forEach(([k, t]) => { const i = el('input'); i.value = per[k] || ''; inputs[k] = i; body.append(field(t, i)); });
+    [['name', t('Nome')], ['gender', t('Gênero')], ['age', t('Idade')], ['relation', t('Relação com {0}', b.name)]].forEach(([k, t]) => { if (k === 'gender') { const g = genderField(per.gender); inputs.gender = g; body.append(field(t, g.node)); return; } const i = el('input'); i.value = per[k] || ''; inputs[k] = i; body.append(field(t, i)); });
     const ab = el('textarea'); ab.value = per.about || ''; ab.placeholder = t('Aparência, história, personalidade…'); inputs.about = ab; body.append(field(t('Sobre você'), ab));
     const sv = el('button', 'btn sm', t('Salvar')); sv.onclick = async () => { const p = {}; for (const k in inputs) p[k] = inputs[k].value; S.chat = await api(`/api/chats/${c.id}/persona`, { method: 'POST', body: p }); await api('/api/user', { method: 'POST', body: { name: p.name, gender: p.gender, age: p.age, about: p.about } }); toast('Salvo'); drawMsgs(); };
     body.append(sv); right.append(d); }
@@ -330,14 +341,26 @@ function listEditor(items, ph, multi) {
   const box = el('div', 'list-ed'), add = el('button', 'btn ghost sm', t('+ adicionar'));
   const row = v => { const it = el('div', 'it'), i = el(multi ? 'textarea' : 'input'); i.value = v || ''; i.placeholder = ph; const x = el('button', 'btn ghost sm', '×'); x.type = 'button'; x.onclick = () => it.remove(); it.append(i, x); box.insertBefore(it, add); };
   add.type = 'button'; add.onclick = () => row(''); box.append(add); (items || []).forEach(row);
-  return { box, get: () => [...box.querySelectorAll('.it')].map(it => it.firstChild.value.trim()).filter(Boolean) };
+  return { box, get: () => [...box.querySelectorAll('.it')].map(it => it.firstChild.value.trim()).filter(Boolean),
+    add: v => { const empty = [...box.querySelectorAll('.it')].find(it => !it.firstChild.value.trim()); if (empty) empty.firstChild.value = v; else row(v); } };
 }
 
 /* ---------- criador ---------- */
 async function creator(id) {
   const b = id ? await api('/api/bots/' + id) : { modules: {}, style: { length: 'médio', person: '3ª', format: LANG === 'en' ? 'actions in *italics*, speech in quotes' : 'ações em *itálico*, falas entre aspas' }, greetings: [''], secrets: [], tags: [], lore: [], facts: [], img_style: 'anime' };
   const v = $('#view'); v.innerHTML = ''; const w = el('div', 'creator'), side = el('div', 'side'), form = el('form'); w.append(side, form); v.append(w);
-  const F = {}, inp = (k, t, opt = {}) => { const i = el(opt.area ? 'textarea' : 'input'); i.value = b[k] || ''; if (opt.ph) i.placeholder = opt.ph; if (opt.rows) i.rows = opt.rows; F[k] = i; return field(t, i); };
+  const F = {}, inp = (k, lab, opt = {}) => { const i = el(opt.area ? 'textarea' : 'input'); i.value = b[k] || ''; if (opt.ph) i.placeholder = opt.ph; if (opt.rows) i.rows = opt.rows; F[k] = i;
+    const f = field(lab, i); if (opt.insp !== false) f.firstChild.append(inspBtn(k)); return f; };
+  /* ✨ inspiração: o modelo escreve o campo usando o resto da ficha (o que já existe) como contexto */
+  const inspire = async (k, btn) => {
+    const o = collect(); if (btn) { btn.disabled = true; btn.textContent = '…'; }
+    try { const r = await api('/api/inspire', { method: 'POST', body: { field: k, bot: o } });
+      if (k === 'greeting') { gr.add(r.text); } else if (r.text) { F[k].value = r.text; F[k].dispatchEvent(new Event('input')); }
+      return true;
+    } catch (e) { toast(S.status.llm ? e.message : t('Ligue o modelo para usar a inspiração.'), 5000); return false; }
+    finally { if (btn) { btn.disabled = false; btn.textContent = '✨'; } }
+  };
+  function inspBtn(k) { const x = el('button', 'insp', '✨'); x.type = 'button'; x.title = t('Inspiração: completa este campo com base no resto da ficha'); x.onclick = e => { e.preventDefault(); inspire(k, x); }; return x; }
   const fs = (t, ...kids) => { const f = el('fieldset'); f.append(el('legend', '', t), ...kids); form.append(f); return f; };
   // lado: rosto
   const fc = el('div', 'face'); face(fc, b); side.append(fc);
@@ -345,16 +368,27 @@ async function creator(id) {
   const ip = el('textarea'); ip.value = b.img_prompt || ''; ip.placeholder = t('Tags em inglês: 1girl, long black hair, red eyes, gothic dress…'); ip.rows = 4; F.img_prompt = ip;
   const gen = el('button', 'btn sm', t('Gerar rosto')); gen.type = 'button';
   const up = el('button', 'btn ghost sm', t('Enviar imagem')); up.type = 'button'; const fi = el('input'); fi.type = 'file'; fi.accept = 'image/*'; fi.hidden = true;
-  side.append(field(t('Estilo da imagem'), st), field(t('Prompt da imagem'), ip), el('div', 'row'), fi); side.lastChild.previousSibling.append(gen, up);
+  F.img_prompt = ip; const ipf = field(t('Prompt da imagem'), ip); ipf.firstChild.append(inspBtn('img_prompt'));
+  const fill = el('button', 'btn ghost sm fillall', t('✨ Completar o que falta')); fill.type = 'button'; fill.title = t('Escreve os campos vazios, um por vez, usando o que já existe na ficha');
+  fill.onclick = async () => {
+    const order = ['name', 'age', 'identity', 'world', 'role', 'appearance', 'personality', 'background', 'interaction', 'intro', 'greeting', 'game', 'short', 'img_prompt'];
+    const todo = order.filter(k => k === 'greeting' ? !gr.get().length : !String(F[k].value || '').trim());
+    if (!todo.length) { toast(t('Nada vazio para completar.')); return; }
+    fill.disabled = true;
+    for (let n = 0; n < todo.length; n++) { fill.textContent = t('✨ Escrevendo {0}/{1}…', n + 1, todo.length); if (!(await inspire(todo[n]))) break; }
+    fill.disabled = false; fill.textContent = t('✨ Completar o que falta');
+  };
+  side.append(field(t('Estilo da imagem'), st), ipf, el('div', 'row'), fill, fi); side.querySelector('.row').append(gen, up);
   gen.onclick = async () => { gen.disabled = true; gen.textContent = S.status.comfy ? t('Gerando… (~30 s)') : t('Gerando… (~1–2 min; o chat pausa)'); try { const r = await api('/api/portrait', { method: 'POST', body: { style: st.value, prompt: ip.value || F.appearance.value } }); b.image = r.image; face(fc, b); } catch (e) { toast('Não deu para gerar: ' + e.message, 6000); } gen.disabled = false; gen.textContent = t('Gerar rosto'); };
   up.onclick = () => fi.click(); fi.onchange = async () => { const f = fi.files[0]; if (!f) return; const r = await fetch('/api/upload', { method: 'POST', body: await f.arrayBuffer() }).then(r => r.json()); b.image = r.image; face(fc, b); };
   // formulário
   fs(t('Base'), inp('short', t('Descrição curta (aparece no card)'), { area: 1, rows: 2, ph: t('Uma frase que vende o personagem') }));
-  const idt = fs(t('Identidade')); const r3 = el('div', 'three'); r3.append(inp('name', t('Nome')), inp('age', t('Idade')), inp('gender', t('Gênero'))); idt.append(r3);
+  const idt = fs(t('Identidade')); const r3 = el('div', 'three'); const gw = genderField(b.gender); F.gender = gw; r3.append(inp('name', t('Nome')), inp('age', t('Idade')), field(t('Gênero'), gw.node)); idt.append(r3);
   idt.append(inp('identity', t('Identidade'), { area: 1, rows: 2, ph: t('Quem é: profissão, título, raça…') }), inp('world', t('Mundo'), { area: 1, rows: 2, ph: t('Onde e quando vive') }), inp('role', t('Papel'), { area: 1, rows: 2, ph: t('Que papel tem na história com você') }));
   fs(t('Pessoa'), inp('appearance', t('Aparência'), { area: 1, rows: 3 }), inp('personality', t('Personalidade'), { area: 1, rows: 3 }), inp('background', t('Passado'), { area: 1, rows: 3 }), inp('interaction', t('Estilo de interação'), { area: 1, rows: 2, ph: t('Como trata você, como fala, manias') }));
   const gr = listEditor(b.greetings && b.greetings.length ? b.greetings : [''], t('Frase inicial do bot'), true);
-  fs(t('Abertura'), inp('intro', t('Texto introdutório (narrador)'), { area: 1, rows: 4 }), el('div', 'dim', t('Frases iniciais (uma ou mais mensagens do bot antes de você falar):')), gr.box);
+  const grh = el('div', 'dim insp-row'); grh.append(t('Frases iniciais (uma ou mais mensagens do bot antes de você falar):'), inspBtn('greeting'));
+  fs(t('Abertura'), inp('intro', t('Texto introdutório (narrador)'), { area: 1, rows: 4 }), grh, gr.box);
   fs(t('Estilo de jogo'), inp('game', t('Regras especiais'), { area: 1, rows: 5, ph: t('Ex.: Marie opera sob um sistema de "Níveis de Acesso"…') }));
   // módulos
   const mods = el('div', 'mods'), modIn = {};
@@ -386,7 +420,7 @@ async function creator(id) {
   loreBox.append(loreAdd); loreAdd.onclick = () => loreRow({}); (b.lore || []).forEach(loreRow);
   const facts = listEditor(b.facts || [], t('Fato que o bot sempre lembra'));
   fs(t('Histórias e mundo'), el('div', 'dim', t('Entram no prompt só quando a palavra-chave aparece na conversa:')), loreBox, el('div', 'dim', t('Fatos fixos (sempre no prompt):')), facts.box);
-  const adv = fs(t('Avançado'), inp('examples', t('Exemplos de fala'), { area: 1, rows: 4, ph: '{{user}}: …\n{{char}}: …' }), inp('note', t('Lembrete periódico (author\'s note)'), { area: 1, rows: 2, ph: t('Vazio = usa a personalidade') }), inp('system_extra', t('Instruções extras'), { area: 1, rows: 3 }));
+  const adv = fs(t('Avançado'), inp('examples', t('Exemplos de fala'), { area: 1, rows: 4, ph: '{{user}}: …\n{{char}}: …' }), inp('note', t('Lembrete periódico (author\'s note)'), { insp: false, area: 1, rows: 2, ph: t('Vazio = usa a personalidade') }), inp('system_extra', t('Instruções extras'), { insp: false, area: 1, rows: 3 }));
   // barra de salvar
   const bar = el('div', 'savebar'), save = el('button', 'btn', t('Salvar')), go = el('button', 'btn ghost', t('Salvar e conversar'));
   if (id) { const del = el('button', 'btn red', t('Apagar bot')); del.onclick = async () => { if (await delBot(b)) location.hash = '#/'; }; bar.append(del);
