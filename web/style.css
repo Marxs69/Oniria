@@ -309,3 +309,19 @@ body.app #boot, #boot { background: radial-gradient(ellipse at 50% 38%, #251b3d 
 .modal .notes { white-space: pre-wrap; font-size: 13px; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; max-height: 40vh; overflow-y: auto; margin-bottom: 12px; }
 
 .list-ed .it.idle { opacity: .55; } .list-ed .it[data-always='1'] { border-left: 2px solid var(--acc2); padding-left: 6px; }
+
+/* 1.2: expressões, escolhas, dados, status */
+.msg img.expr { display: block; max-height: 240px; max-width: 70%; border-radius: 10px; margin: 6px 0; box-shadow: 0 4px 18px rgba(0,0,0,.35); }
+.choices { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; align-items: flex-start; }
+.choice { text-align: left; white-space: normal; border-color: rgba(184,132,255,.4); }
+.choice:hover { background: rgba(127,91,214,.2); border-color: var(--acc); }
+.txt.roll { font-weight: 600; color: var(--gold); }
+.dmenu { min-width: 120px; }
+.stat { display: flex; justify-content: space-between; gap: 8px; font-size: 13px; }
+.agrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(110px, 1fr)); gap: 8px; }
+.acard { display: flex; flex-direction: column; gap: 4px; position: relative; }
+.acard .aimg { aspect-ratio: 1; border-radius: 8px; background: var(--bg3) center/cover; }
+.acard input { font-size: 12px; padding: 4px 6px; } .acard button { position: absolute; top: 4px; right: 4px; padding: 0 6px; background: rgba(15,13,20,.8); }
+.kcol { display: flex; flex-direction: column; gap: 4px; max-width: 200px; flex: none !important; }
+.vrows .it input { min-width: 0; }
+.gpick { display: flex; gap: 10px; align-items: flex-start; text-align: left; } .gpick b { color: var(--acc); flex: none; }

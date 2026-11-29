@@ -85,18 +85,21 @@ def set_user(patch):
 # ---------- bots ----------
 BOT_FIELDS = ['short', 'img_style', 'img_prompt', 'image', 'name', 'age', 'gender', 'identity', 'world', 'role', 'appearance',
               'personality', 'background', 'interaction', 'intro', 'greetings', 'game', 'modules', 'secrets', 'category', 'tags',
-              'examples', 'system_extra', 'note', 'lore', 'facts', 'card_extensions', 'description', 'post']
-MODULES = ['monologue', 'secret', 'style', 'affinity']
+              'examples', 'system_extra', 'note', 'lore', 'facts', 'card_extensions', 'description', 'post', 'assets', 'vars', 'cast']
+MODULES = ['monologue', 'secret', 'style', 'affinity', 'expr', 'status', 'choices', 'dice']
 
 
 def blank_bot():
     return {'id': '', 'short': '', 'img_style': 'anime', 'img_prompt': '', 'image': '', 'name': '', 'age': '', 'gender': '',
             'identity': '', 'world': '', 'role': '', 'appearance': '', 'personality': '', 'background': '', 'interaction': '',
-            'intro': '', 'greetings': [], 'game': '', 'modules': {'monologue': False, 'secret': False, 'style': False, 'affinity': False},
+            'intro': '', 'greetings': [], 'game': '', 'modules': {m: False for m in MODULES},
             'style': {'length': 'médio', 'person': '3ª', 'format': 'ações em *itálico*, falas entre aspas'},
             'secrets': [], 'category': '', 'tags': [], 'examples': '', 'system_extra': '', 'note': '', 'lore': [], 'facts': [],
             'description': '',                      # texto livre do cartão (cartões de outros apps põem tudo aqui)
             'post': '',                             # instrução no fim de toda resposta (post-history instructions)
+            'assets': [],                           # expressões/imagens: [{name, image, kind}]
+            'vars': [],                             # variáveis de jogo: [{key, label, default, min, max}]
+            'cast': [],                             # outros personagens da cena: [{name, desc}] (afinidade por personagem)
             'created': 0, 'updated': 0}
 
 
@@ -119,10 +122,24 @@ def clean_bot(b):
             keys = e.get('keys') or []
             if isinstance(keys, str): keys = [k.strip() for k in keys.split(',')]
             ks = [str(k).strip().lower() for k in keys if str(k).strip()][:10]
+            k2 = e.get('keys2') or []
+            if isinstance(k2, str): k2 = [k.strip() for k in k2.split(',')]
             # sem palavra-chave e sem "sempre": fica guardada, mas inativa (dá para pôr palavras-chave no criador)
-            lore.append({'keys': ks, 'text': str(e['text'])[:6000], 'always': bool(e.get('always')), 'name': str(e.get('name') or '')[:80]})
+            lore.append({'keys': ks, 'keys2': [str(k).strip().lower() for k in k2 if str(k).strip()][:10], 'text': str(e['text'])[:6000], 'always': bool(e.get('always')), 'name': str(e.get('name') or '')[:80]})
     out['lore'] = lore[:150]
     out['facts'] = [str(x)[:500] for x in (out['facts'] or []) if str(x).strip()][:40]
+    out['assets'] = [{'name': str(a.get('name', '')).strip()[:60], 'image': str(a.get('image', '')), 'kind': str(a.get('kind') or 'emotion')[:20]}
+                     for a in (out['assets'] or []) if isinstance(a, dict) and a.get('image') and str(a.get('name', '')).strip()][:800]
+    vs = []
+    for v in out['vars'] or []:
+        if not isinstance(v, dict) or not str(v.get('key', '')).strip(): continue
+        k = re.sub(r'[^a-z0-9_]', '_', str(v['key']).strip().lower())[:30]
+        num = lambda x: (float(x) if str(x).strip() not in ('', 'None') else None)
+        try: mn, mx, df = num(v.get('min')), num(v.get('max')), v.get('default', 0)
+        except ValueError: mn = mx = None; df = v.get('default', 0)
+        vs.append({'key': k, 'label': str(v.get('label') or k)[:40], 'default': df, 'min': mn, 'max': mx})
+    out['vars'] = vs[:30]
+    out['cast'] = [{'name': str(c.get('name', '')).strip()[:60], 'desc': str(c.get('desc', ''))[:800]} for c in (out['cast'] or []) if isinstance(c, dict) and str(c.get('name', '')).strip()][:12]
     if 'card_extensions' in b and isinstance(b['card_extensions'], dict):
         out['card_extensions'] = b['card_extensions']
     return out
@@ -194,18 +211,21 @@ def delete_chat(cid):
             except OSError: pass
 
 
-def new_chat(bid, persona=None):
+def new_chat(bid, persona=None, greeting=None):
     b = bot(bid)
     if not b: raise ValueError('Bot não existe')
     u = user()
     per = {'name': u['name'], 'gender': u['gender'], 'age': u['age'], 'relation': '', 'about': u['about'], 'image': u.get('image', '')}
     per.update({k: str(v)[:2000] for k, v in (persona or {}).items() if k in per})
+    vars0 = {v['key']: v.get('default', 0) for v in b.get('vars') or []}
     c = {'id': new_id('c'), 'bot': bid, 'title': b['name'], 'created': time.time(), 'persona': per,
-         'msgs': [], 'facts': [], 'summary': '', 'summarized': 0, 'state': {'affinity': 0, 'unlocked': 0}}
+         'msgs': [], 'facts': [], 'summary': '', 'summarized': 0, 'state': {'affinity': 0, 'unlocked': 0, 'vars': vars0, 'aff_by': {}}}
     if b.get('intro'):
         c['msgs'].append({'role': 'intro', 'text': b['intro']})
-    for g in b.get('greetings') or []:
-        c['msgs'].append({'role': 'bot', 'text': g})
+    gs = b.get('greetings') or []                               # uma abertura só: a escolhida (ou a primeira)
+    if gs:
+        i = greeting if isinstance(greeting, int) and 0 <= greeting < len(gs) else 0
+        c['msgs'].append({'role': 'bot', 'text': gs[i]})
     return save_chat(c)
 
 

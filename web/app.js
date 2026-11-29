@@ -24,7 +24,9 @@ const imgUrl = n => n ? '/img/' + encodeURIComponent(n) : '';
 const face = (e, b) => { if (b && b.image) { e.style.backgroundImage = `url("${imgUrl(b.image)}")`; e.textContent = ''; } else { e.style.backgroundImage = ''; e.textContent = (b && b.name || '?').slice(0, 1).toUpperCase(); } };
 const CATS = LANG === 'en' ? CATS_EN : CATS_PT, TAGS = LANG === 'en' ? TAGS_EN : TAGS_PT;
 const MODS = [['monologue', t('Monólogo interior'), t('pensamentos escondidos antes de cada resposta')], ['secret', t('Segredo oculto'), t('segredos com nível de acesso, liberados aos poucos')],
-  ['style', t('Estilo de resposta'), t('tamanho, pessoa e formato fixos')], ['affinity', t('Afinidade / relacionamento'), t('medidor que sobe e desce com suas atitudes')]];
+  ['style', t('Estilo de resposta'), t('tamanho, pessoa e formato fixos')], ['affinity', t('Afinidade / relacionamento'), t('medidor que sobe e desce com suas atitudes')],
+  ['expr', t('Expressões'), t('o bot escolhe uma imagem de expressão a cada resposta')], ['status', t('Painel de status'), t('variáveis de jogo (dia, vida, dinheiro…) que o bot atualiza')],
+  ['choices', t('Escolhas clicáveis'), t('opções numeradas no fim viram botões')], ['dice', t('Dados'), t('rolagens reais com /d20, /2d6+3 ou o botão 🎲')]];
 const STAGES = [[-100, 'hostil'], [-40, 'distante'], [-10, 'neutro'], [20, 'próximo'], [50, 'íntimo'], [80, 'devoto']];
 const stageOf = a => STAGES.reduce((n, [lo, s]) => a >= lo ? s : n, 'hostil');
 const S = { bots: [], cat: '', tag: '', q: '', status: {}, chat: null, bot: null, busy: null };
@@ -239,7 +241,7 @@ async function room(bid, cid) {
   if (cid) { S.chat = await api('/api/chats/' + cid); bid = S.chat.bot; }
   S.bot = await api('/api/bots/' + bid);
   const list = await api('/api/chats?bot=' + bid);
-  if (!cid) { if (list.length) { location.replace('#/chat/' + list[0].id); return; } S.chat = await api('/api/chats', { method: 'POST', body: { bot: bid } }); location.replace('#/chat/' + S.chat.id); return; }
+  if (!cid) { if (list.length) { location.replace('#/chat/' + list[0].id); return; } const g = await pickGreeting(S.bot); if (g === null) { location.replace('#/'); return; } S.chat = await api('/api/chats', { method: 'POST', body: { bot: bid, greeting: g } }); location.replace('#/chat/' + S.chat.id); return; }
   const v = $('#view'); v.innerHTML = '';
   const g = el('div', 'room'), left = el('aside', 'left'), mid = el('section', 'mid'), right = el('aside', 'right'); g.append(left, mid, right); v.append(g);
   // conversas
@@ -253,7 +255,11 @@ async function room(bid, cid) {
   const comp = el('div', 'composer'), ta = el('textarea'); ta.placeholder = t('Escreva… (Enter envia, Shift+Enter quebra linha)'); ta.id = 'input';
   const send = el('button', 'btn', t('Enviar')); send.id = 'send';
   const more = el('button', 'btn ghost', '⋯'); more.title = t('Continuar a última resposta');
-  comp.append(ta, more, send); mid.append(comp);
+  const dice = el('button', 'btn ghost', '🎲'); dice.title = t('Rolar dado');
+  dice.onclick = e => { e.stopPropagation(); const old = $('#dmenu'); if (old) { old.remove(); return; } const dm = el('div', 'mmenu dmenu'); dm.id = 'dmenu'; const r = dice.getBoundingClientRect(); dm.style.bottom = (innerHeight - r.top + 6) + 'px'; dm.style.left = r.left + 'px';
+    ['d4', 'd6', 'd8', 'd10', 'd12', 'd20', '2d6', 'd100'].forEach(d => { const x = el('button', 'mi', '🎲 ' + d); x.onclick = () => { dm.remove(); const extra = ta.value.trim(); ta.value = ''; act('send', { text: '/' + d + (extra ? ' ' + extra : '') }); }; dm.append(x); });
+    document.body.append(dm); setTimeout(() => document.addEventListener('click', function off() { dm.remove(); document.removeEventListener('click', off); }), 0); };
+  comp.append(ta, dice, more, send); mid.append(comp);
   ta.onkeydown = e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send.click(); } };
   ta.oninput = () => { ta.style.height = 'auto'; ta.style.height = Math.min(220, ta.scrollHeight) + 'px'; };
   send.onclick = () => { if (S.busy) { S.busy.abort(); return; } const t = ta.value.trim(); if (!t) return; ta.value = ''; ta.oninput(); act('send', { text: t }); };
@@ -261,23 +267,49 @@ async function room(bid, cid) {
   drawMsgs(); drawPanel(right);
   ta.focus();
 }
-async function newChat() { S.chat = await api('/api/chats', { method: 'POST', body: { bot: S.bot.id } }); location.hash = '#/chat/' + S.chat.id; }
+/* várias aberturas: o usuário escolhe com qual começar (ou sorteia) */
+function pickGreeting(b) {
+  const gs = b.greetings || []; if (gs.length < 2) return Promise.resolve(0);
+  return new Promise(res => {
+    const bg = el('div', 'modal-bg'), m = el('div', 'modal'); bg.append(m); document.body.append(bg);
+    m.append(el('h2', '', t('Como começar?')), el('p', 'dim', t('{0} tem {1} aberturas diferentes.', b.name, gs.length)));
+    const list = el('div', 'pk-list'); m.append(list);
+    gs.forEach((g, i) => { const it = el('button', 'pk-it gpick'); it.append(el('b', '', '#' + (i + 1)), el('span', '', g.replace(/[*"“”]/g, '').slice(0, 170) + (g.length > 170 ? '…' : ''))); it.onclick = () => { bg.remove(); res(i); }; list.append(it); });
+    const row = el('div', 'row'), no = el('button', 'btn ghost', t('Cancelar')), rnd = el('button', 'btn', t('🎲 Sortear'));
+    no.onclick = () => { bg.remove(); res(null); }; rnd.onclick = () => { bg.remove(); res(Math.floor(Math.random() * gs.length)); }; row.append(no, rnd); m.append(row);
+  });
+}
+async function newChat() { const g = await pickGreeting(S.bot); if (g === null) return; S.chat = await api('/api/chats', { method: 'POST', body: { bot: S.bot.id, greeting: g } }); location.hash = '#/chat/' + S.chat.id; }
 
 function msgEl(m, i) {
   const b = S.bot, per = S.chat.persona || {}, d = el('div', 'msg ' + m.role);
-  if (m.role === 'intro') { d.append(el('div', 'txt', m.text)); d.firstChild.style.flex = '1'; return d; }
+  if (m.role === 'intro') { d.append(el('div', 'txt', names(m.text))); d.firstChild.style.flex = '1'; return d; }
   const av = el('div', 'av'); if (m.role === 'bot') face(av, b); else face(av, { image: per.image, name: per.name || 'V' });
   const bub = el('div', 'bub'), who = el('div', 'who', m.role === 'bot' ? b.name : (per.name || t('Você')));
   if (m.aff) who.append(el('span', 'aff ' + (m.aff > 0 ? 'good' : 'bad'), (m.aff > 0 ? '♥ +' : '♥ ') + m.aff));
   bub.append(who);
   if (m.thought) { const th = el('details', 'thought'); th.append(el('summary', '', t('💭 pensamento')), el('div', '', m.thought)); bub.append(th); }
-  const tx = el('div', 'txt'); tx.append(rich(m.text)); bub.append(tx);
+  const ex = m.role === 'bot' && m.expr && (b.assets || []).find(a => a.name === m.expr);
+  if (ex) { const im = el('img', 'expr'); im.src = imgUrl(ex.image); im.alt = ex.name; im.title = ex.name; bub.append(im); }
+  const tx = el('div', 'txt' + (m.roll ? ' roll' : '')); tx.append(rich(names(m.text))); bub.append(tx);
+  if (m.role === 'bot' && i === S.chat.msgs.length - 1) {                    // escolhas: opções numeradas no fim viram botões
+    const opts = choicesOf(m.text);
+    if (opts.length >= 2) { const cb = el('div', 'choices'); opts.forEach((o, k) => { const x = el('button', 'btn ghost sm choice', (k + 1) + '. ' + o); x.onclick = () => !S.busy && act('send', { text: o }); cb.append(x); }); bub.append(cb); }
+  }
   const tools = el('div', 'tools'), last = i === S.chat.msgs.length - 1;
   const tb = (t, title, fn) => { const x = el('button', '', t); x.title = title; x.onclick = fn; tools.append(x); };
   tb('✎', t('Editar'), () => editMsg(i, tx));
   if (last && m.role === 'bot') tb('↻', t('Gerar outra resposta'), () => !S.busy && act('regen', {}));
   tb('✂', t('Apagar daqui para baixo'), async () => { if (!(await ask(t('Apagar esta mensagem e as seguintes?'), t('Apagar'), true))) return; S.chat = await api(`/api/chats/${S.chat.id}/cut`, { method: 'POST', body: { i } }); drawMsgs(); drawPanel($('.right')); });
   bub.append(tools); d.append(av, bub); return d;
+}
+const names = s => String(s || '').replace(/\{\{user\}\}/gi, (S.chat && S.chat.persona && S.chat.persona.name) || t('Você')).replace(/\{\{char\}\}/gi, (S.bot && S.bot.name) || '');
+function choicesOf(text) {
+  let lines = String(text || '').trim().split('\n').map(l => l.trim()).filter(Boolean); const out = [];
+  const last = lines[lines.length - 1] || '';                     // "1. … 2. … 3. …" numa linha só
+  if (/(^|\s)1[.)]\s/.test(last) && /\s2[.)]\s/.test(last)) lines = lines.slice(0, -1).concat(last.split(/\s+(?=\d[.)]\s)/).map(x => x.trim()));
+  for (let k = lines.length - 1; k >= 0; k--) { const m = lines[k].match(/^\(?\[?(\d)[.)\]:]\s*(.{2,160})$/); if (!m) break; out.unshift(m[2].replace(/[*_]/g, '').trim()); }
+  return out.length <= 6 ? out : [];
 }
 function drawMsgs() { const box = $('#msgs'); box.innerHTML = ''; S.chat.msgs.forEach((m, i) => box.append(msgEl(m, i))); box.scrollTop = box.scrollHeight; }
 function editMsg(i, tx) {
@@ -379,7 +411,8 @@ function genderField(value) {
 function field(label, input) { const l = el('label', 'f'); l.append(el('span', '', label), input); return l; }
 function drawPanel(right) {
   if (!right) return; const b = S.bot, c = S.chat, st = c.state || {}, keep = [...right.querySelectorAll('details.sec')].map(d => d.open); right.innerHTML = '';
-  const f = el('div', 'face'); face(f, b); right.append(f, el('h2', '', b.name), el('p', 'short', b.short || ''));
+  const lastEx = [...c.msgs].reverse().find(m => m.role === 'bot' && m.expr), exA = lastEx && (b.assets || []).find(a => a.name === lastEx.expr);
+  const f = el('div', 'face'); face(f, exA ? { image: exA.image, name: b.name } : b); if (exA) f.title = exA.name; right.append(f, el('h2', '', b.name), el('p', 'short', b.short || ''));
   const ed = el('a', 'btn ghost sm', t('Editar bot')); ed.href = '#/criar/' + b.id; right.append(ed);
   let n = 0; const o = d => keep.length ? keep[n++] : d;
   // afinidade e segredos
@@ -394,6 +427,22 @@ function drawPanel(right) {
     const [d, body] = sec(t('Segredos'), o(true)), inp = el('input'); inp.type = 'number'; inp.min = 0; inp.max = 5; inp.value = st.unlocked || 0;
     inp.onchange = async () => { S.chat = await api(`/api/chats/${c.id}/state`, { method: 'POST', body: { unlocked: +inp.value } }); drawPanel(right); };
     body.append(field(t('Nível de acesso (0–5)'), inp), el('div', 'dim', t('Liberados: {0}/{1}', (b.secrets || []).filter(s => s.level <= (st.unlocked || 0)).length, b.secrets.length))); right.append(d);
+  }
+  // painel de status: variáveis de jogo
+  if ((b.modules || {}).status && (b.vars || []).length) {
+    const [d, body] = sec(t('Status'), o(true)), cur = st.vars || {};
+    b.vars.forEach(v => { const val = cur[v.key] ?? v.default, row = el('div', 'stat');
+      row.append(el('span', 'dim', v.label), el('b', '', String(val)));
+      body.append(row);
+      if (v.min != null && v.max != null && !isNaN(+val)) { const m = el('div', 'meter'), bar = el('i'); bar.style.left = '0'; bar.style.width = Math.max(0, Math.min(100, (val - v.min) / ((v.max - v.min) || 1) * 100)) + '%'; m.append(bar); body.append(m); } });
+    right.append(d);
+  }
+  // afinidade por personagem do elenco
+  if ((b.modules || {}).affinity && (b.cast || []).length) {
+    const [d, body] = sec(t('Elenco'), o(true)), ab = st.aff_by || {};
+    b.cast.forEach(x => { const a = ab[x.name] || 0, row = el('div', 'row'); row.append(el('b', '', x.name), el('span', 'dim', t(stageOf(a)) + ' · ' + a)); body.append(row);
+      const m = el('div', 'meter'), bar = el('i'); bar.style.left = '50%'; bar.style.width = '0'; if (a >= 0) bar.style.width = (a / 2) + '%'; else { bar.style.left = (50 + a / 2) + '%'; bar.style.width = (-a / 2) + '%'; } m.append(bar); body.append(m); });
+    right.append(d);
   }
   // você
   { const [d, body] = sec(t('Você'), o(false)), per = c.persona || {}, inputs = {};
@@ -508,9 +557,35 @@ async function creator(id) {
   fs(t('Catálogo'), cr, el('div', 'dim', t('Clique para adicionar ou tirar:')), tl);
   // mundo e avançado
   const loreBox = el('div', 'list-ed'), loreAdd = el('button', 'btn ghost sm', t('+ entrada')); loreAdd.type = 'button';
-  const loreRow = e => { const it = el('div', 'it' + (!(e.keys || []).length && !e.always ? ' idle' : '')); it.dataset.always = e.always ? '1' : ''; it.dataset.name = e.name || ''; if (e.always) it.title = t('Sempre ativa'); else if (!(e.keys || []).length && e.text) it.title = t('Inativa: sem palavra-chave'); const k = el('input'), tx = el('textarea'); k.value = (e.keys || []).join(', '); k.placeholder = t('palavras-chave'); k.style.maxWidth = '200px'; tx.value = e.text || ''; tx.placeholder = t('O que o bot sabe quando o assunto aparece'); const x = el('button', 'btn ghost sm', '×'); x.type = 'button'; x.onclick = () => it.remove(); it.append(k, tx, x); loreBox.insertBefore(it, loreAdd); };
+  const loreRow = e => { const it = el('div', 'it' + (!(e.keys || []).length && !e.always ? ' idle' : '')); it.dataset.always = e.always ? '1' : ''; it.dataset.name = e.name || ''; if (e.always) it.title = t('Sempre ativa'); else if (!(e.keys || []).length && e.text) it.title = t('Inativa: sem palavra-chave'); const kc = el('div', 'kcol'), k = el('input'), k2 = el('input'), tx = el('textarea'); k.value = (e.keys || []).join(', '); k.placeholder = t('palavras-chave'); k2.value = (e.keys2 || []).join(', '); k2.placeholder = t('e também (opcional)'); kc.append(k, k2); tx.value = e.text || ''; tx.placeholder = t('O que o bot sabe quando o assunto aparece'); const x = el('button', 'btn ghost sm', '×'); x.type = 'button'; x.onclick = () => it.remove(); it.append(kc, tx, x); loreBox.insertBefore(it, loreAdd); };
   loreBox.append(loreAdd); loreAdd.onclick = () => loreRow({}); (b.lore || []).forEach(loreRow);
   const facts = listEditor(b.facts || [], t('Fato que o bot sempre lembra'));
+  // expressões e imagens
+  const assetsEd = (() => {
+    const grid = el('div', 'agrid'), items = (b.assets || []).map(a => Object.assign({}, a));
+    const draw = () => { grid.innerHTML = ''; items.forEach((a, i) => { const c = el('div', 'acard'), im = el('div', 'aimg'); im.style.backgroundImage = `url("${imgUrl(a.image)}")`;
+        const nm = el('input'); nm.value = a.name; nm.oninput = () => a.name = nm.value; const x = el('button', 'btn ghost sm', '×'); x.type = 'button'; x.onclick = () => { items.splice(i, 1); draw(); };
+        c.append(im, nm, x); grid.append(c); }); cnt.textContent = items.length ? t('{0} imagens', items.length) : t('Nenhuma imagem ainda.'); };
+    const cnt = el('div', 'dim'), fi = el('input'); fi.type = 'file'; fi.accept = 'image/*'; fi.multiple = true; fi.hidden = true;
+    fi.onchange = async () => { for (const f of fi.files) { const r = await fetch('/api/upload', { method: 'POST', body: await f.arrayBuffer() }).then(r => r.json()); items.push({ name: f.name.replace(/\.[^.]+$/, ''), image: r.image, kind: 'emotion' }); } fi.value = ''; draw(); };
+    const up = el('button', 'btn ghost sm', t('+ Enviar imagens')); up.type = 'button'; up.onclick = () => fi.click();
+    const gen = el('button', 'btn ghost sm', t('✨ Gerar conjunto básico')); gen.type = 'button'; gen.title = t('6 expressões (neutro, alegria, tristeza, raiva, vergonha, surpresa) com o prompt da imagem');
+    gen.onclick = async () => { const p = F.img_prompt.value || F.appearance.value; if (!p.trim()) { toast(t('Preencha o prompt da imagem (ou a aparência) primeiro.')); return; }
+      gen.disabled = true; gen.textContent = t('Gerando 6 imagens… (~3 min)'); try { const r = await api('/api/expressions', { method: 'POST', body: { style: F.img_style.value, prompt: p } }); items.push(...r.assets); draw(); modIn.expr.checked = true; modIn.expr.onchange(); } catch (e) { toast(t('Não deu para gerar: ') + e.message, 6000); } gen.disabled = false; gen.textContent = t('✨ Gerar conjunto básico'); };
+    const row = el('div', 'row'); row.append(up, gen); row.querySelectorAll('button').forEach(x => x.style.flex = 'none');
+    fs(t('Expressões e imagens'), el('div', 'dim', t('O nome de cada imagem é o que o bot escreve para mostrá-la (ex.: alegria, raiva, beijo).')), grid, cnt, row, fi); draw();
+    return { get: () => items.filter(a => a.name.trim()) };
+  })();
+  // variáveis de jogo e elenco
+  const rowsEd = (title, hint, cols, list, addTxt) => {
+    const box = el('div', 'list-ed vrows'), add = el('button', 'btn ghost sm', addTxt); add.type = 'button';
+    const row = v => { const it = el('div', 'it'); cols.forEach(([k, ph, w]) => { const i = el('input'); i.value = v[k] ?? ''; i.placeholder = ph; i.dataset.k = k; if (w) i.style.maxWidth = w; it.append(i); }); const x = el('button', 'btn ghost sm', '×'); x.type = 'button'; x.onclick = () => it.remove(); it.append(x); box.insertBefore(it, add); };
+    add.onclick = () => row({}); box.append(add); (list || []).forEach(row); fs(title, el('div', 'dim', hint), box);
+    return { get: () => [...box.querySelectorAll('.it')].map(it => Object.fromEntries([...it.querySelectorAll('input')].map(i => [i.dataset.k, i.value]))).filter(v => Object.values(v).some(x => String(x).trim())) };
+  };
+  const varsEd = rowsEd(t('Variáveis de jogo'), t('Com o módulo Painel de status, o bot atualiza esses valores e o painel lateral mostra. Números mudam por +/−; mínimo e máximo são opcionais.'),
+    [['label', t('Nome (ex.: Vida)')], ['key', t('chave (ex.: vida)'), '140px'], ['default', t('inicial'), '80px'], ['min', t('mín.'), '70px'], ['max', t('máx.'), '70px']], b.vars, t('+ variável'));
+  const castEd = rowsEd(t('Elenco'), t('Outros personagens da cena. Com Afinidade ligada, cada um tem o próprio medidor.'), [['name', t('Nome'), '200px'], ['desc', t('Quem é (curto)')]], b.cast, t('+ personagem'));
   fs(t('Histórias e mundo'), el('div', 'dim', t('Entram no prompt só quando a palavra-chave aparece na conversa:')), loreBox, el('div', 'dim', t('Fatos fixos (sempre no prompt):')), facts.box);
   const adv = fs(t('Avançado'), inp('description', t('Descrição livre (cartões importados)'), { insp: false, area: 1, rows: 5 }), inp('examples', t('Exemplos de fala'), { area: 1, rows: 4, ph: '{{user}}: …\n{{char}}: …' }), inp('post', t('Instrução no fim de toda resposta'), { insp: false, area: 1, rows: 3, ph: t('Ex.: termine sempre com uma linha de status [Dia | Hora | Local]') }), inp('note', t('Lembrete periódico (author\'s note)'), { insp: false, area: 1, rows: 2, ph: t('Vazio = usa a personalidade') }), inp('system_extra', t('Instruções extras'), { insp: false, area: 1, rows: 3 }));
   // barra de salvar
@@ -525,7 +600,9 @@ async function creator(id) {
     o.style = { length: sLen.value, person: sPer.value, format: sFmt.value };
     o.secrets = [...secBox.querySelectorAll('.it')].map(it => ({ text: it.children[0].value.trim(), level: +it.children[1].value })).filter(s => s.text);
     o.category = cat.value; o.tags = tags.value.split(',').map(s => s.trim()).filter(Boolean);
-    o.lore = [...loreBox.querySelectorAll('.it')].map((it, i) => ({ keys: it.children[0].value.split(',').map(s => s.trim()).filter(Boolean), text: it.children[1].value.trim(), always: it.dataset.always === '1', name: it.dataset.name || '' })).filter(e => e.text);
+    const sp = v => v.split(',').map(s => s.trim()).filter(Boolean);
+    o.lore = [...loreBox.querySelectorAll('.it')].map(it => ({ keys: sp(it.children[0].children[0].value), keys2: sp(it.children[0].children[1].value), text: it.children[1].value.trim(), always: it.dataset.always === '1', name: it.dataset.name || '' })).filter(e => e.text);
+    o.assets = assetsEd.get(); o.vars = varsEd.get(); o.cast = castEd.get();
     o.facts = facts.get(); return o;
   };
   const doSave = async () => { const o = collect(); if (!o.name.trim()) { toast('Dê um nome ao bot'); F.name.focus(); return null; } const r = await api(id ? '/api/bots/' + id : '/api/bots', { method: 'POST', body: o }); toast('Salvo'); return r; };

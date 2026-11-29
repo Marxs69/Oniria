@@ -220,6 +220,28 @@ def make_portrait(style, desc):
             if had: threading.Thread(target=lambda: engine._safe(engine.start_llm), daemon=True).start()
 
 
+EXPR_SET = [('neutro', 'neutral', 'neutral expression, closed mouth'), ('alegria', 'happy', 'smile, happy, open mouth'), ('tristeza', 'sad', 'sad, teary eyes, frown'),
+            ('raiva', 'angry', 'angry, furrowed brow, clenched teeth'), ('vergonha', 'embarrassed', 'blush, embarrassed, looking away'), ('surpresa', 'surprised', 'surprised, wide eyes, open mouth')]
+
+
+def expression_set(style, desc):
+    """gera o conjunto básico de expressões numa sessão só do gerador (o chat pausa uma vez)"""
+    en = store.config().get('lang') == 'en'; cfg = store.config(); be = cfg.get('img_backend') or ''
+    seed = random.randint(1, 2 ** 31); out = []
+    def one(tags): return comfy_portrait(style, f"{desc}, {tags}", seed) if be == 'comfy' else sd_portrait(style, f"{desc}, {tags}")
+    if be not in ('comfy', 'sd'): raise RuntimeError('nenhum programa de imagens configurado (menu do modelo → Imagens); dá para enviar uma imagem pronta')
+    with IMG_LOCK:
+        had = llm_ok(cfg['llm_url']); proc = None
+        if had: engine.stop('llm')
+        try:
+            if be == 'comfy' and not comfy_ok(): engine.start_comfy(); proc = True
+            for pt, en_, tags in EXPR_SET: out.append({'name': en_ if en else pt, 'image': one(tags), 'kind': 'emotion'})
+        finally:
+            if proc: engine.stop('comfy')
+            if had: threading.Thread(target=lambda: engine._safe(engine.start_llm), daemon=True).start()
+    return out
+
+
 def portrait_swap(style, desc):
     """o chat e o ComfyUI quase nunca cabem juntos na placa: desliga o modelo, gera, desliga o ComfyUI e volta o modelo"""
     with IMG_LOCK:
@@ -253,7 +275,8 @@ def to_card(b):
         'tags': ([b['category']] if b['category'] else []) + b['tags'], 'creator': '', 'character_version': '1',
         'character_book': {'entries': [{'keys': e['keys'], 'content': e['text'], 'enabled': True, 'insertion_order': i} for i, e in enumerate(b['lore'])]} if b['lore'] else None,
         'extensions': {'dreemy_like': {k: b[k] for k in ('short', 'img_style', 'img_prompt', 'age', 'gender', 'identity', 'world', 'role', 'appearance',
-                                                         'background', 'interaction', 'intro', 'game', 'modules', 'style', 'secrets', 'category', 'tags', 'facts')}}}}
+                                                         'background', 'interaction', 'intro', 'game', 'modules', 'style', 'secrets', 'category', 'tags', 'facts',
+                                                         'vars', 'cast', 'post', 'description') if k in b}}}}
 
 
 # ---------- importar: personagens (PNG, JSON V2/V3, .charx) e históricos de conversa (RisuAI, SillyTavern) ----------
@@ -300,7 +323,7 @@ def card_from_charx(raw):
     import zipfile
     z = zipfile.ZipFile(io.BytesIO(raw)); names = z.namelist()
     if 'card.json' not in names: raise NotOniria('charx sem card.json')
-    card = json.loads(z.read('card.json').decode('utf-8'))
+    card = json.loads(z.read('card.json').decode('utf-8')); card['_zip'] = z
     img = None
     for n in names:
         if n.lower().startswith('assets/') and n.lower().endswith(('.png', '.webp', '.jpg', '.jpeg')) and ('icon' in n.lower() or img is None):
@@ -329,7 +352,7 @@ def clean_text(x):
     return re.sub(r'\n{3,}', '\n\n', s).strip()
 
 
-def from_card(card):
+def from_card(card, res=None):
     if not isinstance(card, dict) or not isinstance(card.get('data', card), dict) or not (card.get('data', card).get('name') or card.get('name')):
         raise NotOniria('não é um cartão de personagem')
     d = card.get('data', card)
@@ -366,6 +389,24 @@ def from_card(card):
         if a.get('type') == 'icon' and uri.startswith('data:') and ',' in uri:
             raw = base64.b64decode(uri.split(',', 1)[1]); ext_ = '.webp' if raw[8:12] == b'WEBP' else '.png' if raw[:4] == b'\x89PNG' else '.jpg'
             b['image'] = save_image(raw, ext_); break
+    # imagens de expressão / cenas que vêm no cartão (V3: data.assets; o arquivo está no .charx ou em blocos do PNG)
+    n_assets = 0
+    if res:
+        for a in d.get('assets') or []:
+            if a.get('type') == 'icon': continue
+            try: raw = res(str(a.get('uri') or ''), str(a.get('ext') or 'png'))
+            except Exception: raw = None
+            if not raw or len(b['assets']) >= 800: n_assets += bool(raw); continue
+            ext_ = '.webp' if raw[8:12] == b'WEBP' else '.png' if raw[:4] == b'\x89PNG' else '.gif' if raw[:3] == b'GIF' else '.jpg'
+            b['assets'].append({'name': str(a.get('name') or 'img')[:60], 'image': save_image(raw, ext_), 'kind': 'emotion' if a.get('type') == 'emotion' else 'image'})
+        if b['assets']: b['modules']['expr'] = True
+        if n_assets: warn.append('assets:' + str(n_assets))
+        if not b['image']:
+            for a in d.get('assets') or []:
+                if a.get('type') == 'icon':
+                    try: raw = res(str(a.get('uri') or ''), str(a.get('ext') or 'png'))
+                    except Exception: raw = None
+                    if raw: b['image'] = save_image(raw, '.webp' if raw[8:12] == b'WEBP' else '.png'); break
     risu = exts.get('risuai') or {}
     if risu.get('customScripts') or risu.get('triggerscript') or risu.get('backgroundHTML') or '{{#' in str(d.get('first_mes', '')) or '<form' in str(d.get('first_mes', '')):
         warn.append('scripts')
@@ -387,12 +428,81 @@ def png_text_chunks(data):
     return out
 
 
-def png_with_card(png, card):
-    raw = base64.b64encode(json.dumps(card, ensure_ascii=False).encode()).decode()
-    body = b'chara\0' + raw.encode('latin-1')
-    chunk = struct.pack('>I', len(body)) + b'tEXt' + body + struct.pack('>I', zlib.crc32(b'tEXt' + body) & 0xffffffff)
+def _chunk(key, data_b64):
+    body = key.encode('latin-1') + b'\0' + data_b64.encode('latin-1')
+    return struct.pack('>I', len(body)) + b'tEXt' + body + struct.pack('>I', zlib.crc32(b'tEXt' + body) & 0xffffffff)
+
+
+def png_with_card(png, card, assets=None):
+    """cartão no PNG (bloco chara, V2 e V3) e, se houver, as imagens de expressão em blocos chara-ext-asset_:N (padrão V3)"""
+    card = json.loads(json.dumps(card)); extra = b''
+    if assets:
+        lst = [{'type': 'icon', 'uri': 'ccdefault:', 'name': 'main', 'ext': 'png'}]
+        for i, (name, raw, ext, kind) in enumerate(assets):
+            lst.append({'type': 'emotion' if kind == 'emotion' else 'x-risu-asset', 'uri': f'__asset:{i}', 'name': name, 'ext': ext})
+            extra += _chunk(f'chara-ext-asset_:{i}', base64.b64encode(raw).decode())
+        card['data']['assets'] = lst
+    v3 = dict(card, spec='chara_card_v3', spec_version='3.0')
+    chunks = _chunk('chara', base64.b64encode(json.dumps(card, ensure_ascii=False).encode()).decode()) + _chunk('ccv3', base64.b64encode(json.dumps(v3, ensure_ascii=False).encode()).decode()) + extra
     end = png.rfind(b'IEND') - 4
-    return png[:end] + chunk + png[end:]
+    return png[:end] + chunks + png[end:]
+
+
+def bot_assets(b):
+    out = []
+    for a in b.get('assets') or []:
+        try: raw = open(os.path.join(store.D, 'images', os.path.basename(a['image'])), 'rb').read()
+        except OSError: continue
+        out.append((a['name'], raw, os.path.splitext(a['image'])[1].lstrip('.') or 'png', a.get('kind') or 'emotion'))
+    return out
+
+
+def classify_expr(b, text):
+    names = prompt.expr_names(b)
+    if not names: return ''
+    msgs = [{'role': 'system', 'content': 'You label the facial expression of a roleplay character. Answer with exactly one name from the list, nothing else.'},
+            {'role': 'user', 'content': f"Character: {b.get('name')}\nReply:\n{text[-1500:]}\n\nNames: {', '.join(names)}\nWhich name fits the character's expression at the end of the reply?"}]
+    try:
+        cfg = store.config(); body = dict(sampling(cfg), messages=msgs, max_tokens=12, stream=False, temperature=0.1)
+        with llm_post('/v1/chat/completions', body, timeout=30) as r:
+            return prompt.match_expr(b, json.load(r)['choices'][0]['message']['content'].strip().strip('.').split('\n')[0])
+    except Exception as e:
+        print('expressão:', e, file=sys.stderr); return ''
+
+
+# ---------- estado do jogo e dados ----------
+def apply_vars(b, st, changes):
+    """números = variação (+/-), dentro de min/max; textos = valor novo. Devolve {chave: (antes, depois)}"""
+    defs = {v['key']: v for v in b.get('vars') or []}; cur = st.setdefault('vars', {}); done = {}
+    for k, v in changes.items():
+        if k not in defs: continue
+        old = cur.get(k, defs[k].get('default'))
+        if isinstance(v, (int, float)) and not isinstance(v, bool):
+            try: base = float(old)
+            except (TypeError, ValueError): base = 0.0
+            new = base + v
+            if defs[k].get('min') is not None: new = max(defs[k]['min'], new)
+            if defs[k].get('max') is not None: new = min(defs[k]['max'], new)
+            new = int(new) if float(new).is_integer() else round(new, 2)
+        else: new = str(v)[:80]
+        cur[k] = new; done[k] = (old, new)
+    return done
+
+
+DICE_RE = re.compile(r'^/(?:roll\s+|r\s+|rolar\s+)?(\d{0,2})d(\d{1,3})\s*([+-]\s*\d{1,3})?\s*(.*)$', re.I)
+
+
+def roll_text(text):
+    """"/d20", "/2d6+3 atacar o guarda" → "🎲 2d6+3 = 11 (5 + 3 + 3) — atacar o guarda" """
+    m = DICE_RE.match(text.strip())
+    if not m: return ''
+    n, sides = max(1, min(20, int(m.group(1) or 1))), max(2, min(1000, int(m.group(2))))
+    mod = int(m.group(3).replace(' ', '')) if m.group(3) else 0
+    rolls = [random.randint(1, sides) for _ in range(n)]
+    expr = f"{n if n > 1 else ''}d{sides}" + (f"{mod:+d}" if mod else '')
+    detail = ' + '.join(map(str, rolls)) + (f" {'+' if mod > 0 else '-'} {abs(mod)}" if mod else '')
+    note = m.group(4).strip()
+    return f"🎲 {expr} = {sum(rolls) + mod}" + (f" ({detail})" if n > 1 or mod else '') + (f" — {note}" if note else '')
 
 
 # ---------- inspiração: o modelo completa um campo do criador usando o resto da ficha como contexto ----------
@@ -555,7 +665,7 @@ class H(BaseHTTPRequestHandler):
                 b = store.bot(p.split('/')[3])
                 if not b or not b.get('image', '').endswith('.png'): return self.send_json({'error': 'o bot precisa de um rosto PNG'}, 400)
                 with open(os.path.join(store.D, 'images', b['image']), 'rb') as f: png = f.read()
-                data = png_with_card(png, to_card(b)); fn = re.sub(r'[^\w.-]+', '_', b['name']) + '.png'
+                data = png_with_card(png, to_card(b), bot_assets(b)); fn = re.sub(r'[^\w.-]+', '_', b['name']) + '.png'
                 self.send_response(200); self.send_header('Content-Type', 'image/png'); self.send_header('Content-Disposition', f'attachment; filename="{fn}"')
                 self.send_header('Content-Length', str(len(data))); self.end_headers(); self.wfile.write(data); return
             if p.startswith('/api/bots/'):
@@ -627,10 +737,24 @@ class H(BaseHTTPRequestHandler):
                         t = png_text_chunks(raw)
                         if not (t.get('ccv3') or t.get('chara')): return self.send_json({'error': 'Essa imagem não tem ficha de personagem dentro (não é um cartão).'}, 400)
                         card = json.loads(base64.b64decode(t.get('ccv3') or t['chara']).decode('utf-8'))
-                        b = from_card(card); b['image'] = save_image(raw, '.png')
+                        def res(uri, ext, t=t):
+                            if uri.startswith('__asset:'):
+                                n = uri.split(':', 1)[1]; v = t.get('chara-ext-asset_:' + n) or t.get('chara-ext-asset_' + n)
+                                return base64.b64decode(v) if v else None
+                            if uri.startswith('data:') and ',' in uri: return base64.b64decode(uri.split(',', 1)[1])
+                            return None
+                        b = from_card(card, res); b['image'] = save_image(raw, '.png')
                     elif b'PK\x03\x04' in raw[:4] or (raw[:2] == b'\xff\xd8' and b'PK\x03\x04' in raw):   # .charx (às vezes dentro de um JPEG, como no RisuAI Realm)
                         raw = raw[raw.find(b'PK\x03\x04'):]
-                        card, img = card_from_charx(raw); b = from_card(card)
+                        card, img = card_from_charx(raw); z = card.pop('_zip')
+                        def res(uri, ext, z=z):
+                            if uri.startswith(('embeded://', 'embedded://')):
+                                p = uri.split('://', 1)[1]; names = set(z.namelist())
+                                for cand in (p, p + '.' + ext):
+                                    if cand in names: return z.read(cand)
+                            if uri.startswith('data:') and ',' in uri: return base64.b64decode(uri.split(',', 1)[1])
+                            return None
+                        b = from_card(card, res)
                         if img: b['image'] = save_image(img[1], os.path.splitext(img[0])[1].lower())
                     else:
                         chats = parse_chats(raw, fname)
@@ -654,10 +778,12 @@ class H(BaseHTTPRequestHandler):
             if p == '/api/upload':
                 raw = self.body(); ext = '.png' if raw[:4] == b'\x89PNG' else '.webp' if raw[8:12] == b'WEBP' else '.jpg'
                 return self.send_json({'image': save_image(raw, ext)})
+            if p == '/api/expressions':
+                d = self.jbody(); return self.send_json({'assets': expression_set(d.get('style', 'anime'), d.get('prompt', ''))})
             if p == '/api/portrait':
                 d = self.jbody(); return self.send_json({'image': make_portrait(d.get('style', 'anime'), d.get('prompt', ''))})
             if p == '/api/chats':
-                d = self.jbody(); return self.send_json(store.new_chat(d['bot'], d.get('persona')))
+                d = self.jbody(); g = d.get('greeting'); return self.send_json(store.new_chat(d['bot'], d.get('persona'), g if isinstance(g, int) else None))
             m = re.fullmatch(r'/api/chats/([a-z0-9_-]+)/(send|regen|continue|edit|cut|persona|facts|state)', p)
             if m: return self.chat_action(m.group(1), m.group(2))
         except (ValueError, KeyError) as e:
@@ -690,11 +816,15 @@ class H(BaseHTTPRequestHandler):
             return self.send_json(store.save_chat(c))
         if act == 'send':
             text = str(d.get('text', '')).strip()
-            if text: c['msgs'].append({'role': 'user', 'text': text})
+            r = roll_text(text)
+            if r: text = r                                        # /d20, /2d6+3 … vira a rolagem de verdade
+            if text: c['msgs'].append({'role': 'user', 'text': text, **({'roll': True} if r else {})})
         elif act == 'regen':
             if c['msgs'] and c['msgs'][-1]['role'] == 'bot':
-                last = c['msgs'].pop(); c.setdefault('alts', []).append(last['text'])
-                if last.get('aff'): c['state']['affinity'] = c['state'].get('affinity', 0) - last['aff']
+                last = c['msgs'].pop(); c.setdefault('alts', []).append(last['text']); st = c.setdefault('state', {})
+                if last.get('aff'): st['affinity'] = st.get('affinity', 0) - last['aff']
+                for nm, v in (last.get('aff_by') or {}).items(): st.setdefault('aff_by', {})[nm] = st['aff_by'].get(nm, 0) - v
+                for k, (old, _new) in (last.get('vars') or {}).items(): st.setdefault('vars', {})[k] = old
         return self.stream_reply(c, b, cont=(act == 'continue'))
 
     def stream_reply(self, c, b, cont=False):
@@ -730,15 +860,29 @@ class H(BaseHTTPRequestHandler):
             try: ev({'error': tr('O modelo está desligado (' + str(e.reason) + ').')})
             except Exception: pass
             store.save_chat(c); return
-        text, thought, daff = prompt.parse_reply(''.join(out))
+        text, thought, daff, extra = prompt.parse_reply(''.join(out), b)
+        text = prompt.subst(text, b, c.get('persona') or {})
         if text:
             if cont and c['msgs'] and c['msgs'][-1]['role'] == 'bot':
                 c['msgs'][-1]['text'] += ' ' + text
             else:
-                msg = {'role': 'bot', 'text': text}
+                msg = {'role': 'bot', 'text': text}; mods = b.get('modules') or {}; st = c.setdefault('state', {})
                 if thought: msg['thought'] = thought
-                if (b.get('modules') or {}).get('affinity') and daff:
-                    st = c.setdefault('state', {}); st['affinity'] = max(-100, min(100, st.get('affinity', 0) + daff)); msg['aff'] = daff
+                if extra['expr']: msg['expr'] = extra['expr']
+                elif mods.get('expr') and b.get('assets'):
+                    ex = classify_expr(b, text)                         # o modelo esqueceu a marca: consulta curta escolhe a expressão
+                    if ex: msg['expr'] = ex
+                if mods.get('affinity') and daff:
+                    st['affinity'] = max(-100, min(100, st.get('affinity', 0) + daff)); msg['aff'] = daff
+                if mods.get('affinity') and extra['aff_by']:
+                    ab = st.setdefault('aff_by', {}); names = {x['name'].lower(): x['name'] for x in b.get('cast') or []}
+                    got = {}
+                    for nm, v in extra['aff_by'].items():
+                        key = names.get(nm.lower()) or next((n for k, n in names.items() if nm.lower() in k or k in nm.lower()), None)
+                        if key: ab[key] = max(-100, min(100, ab.get(key, 0) + v)); got[key] = v
+                    if got: msg['aff_by'] = got
+                if mods.get('status') and extra['vars']:
+                    msg['vars'] = apply_vars(b, st, extra['vars'])        # guarda o que mudou, para desfazer ao gerar de novo
                 c['msgs'].append(msg)
         store.save_chat(c)
         try: ev({'done': True, 'chat': c})

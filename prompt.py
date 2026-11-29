@@ -1,5 +1,5 @@
 """Oniria — montagem do prompt (em português ou inglês, conforme o idioma da interface), módulos (monólogo, segredos, afinidade, estilo) e leitura das marcas da resposta."""
-import re
+import json, re
 
 import store
 
@@ -49,7 +49,7 @@ def lore_hits(b, text, limit=5):
     t = (text or '').lower(); out = [e['text'] for e in (b.get('lore') or []) if e.get('always')][:8]   # "sempre ativas" + as da conversa
     for e in b.get('lore') or []:
         if e.get('always'): continue
-        if any(k and k in t for k in e.get('keys', [])):
+        if any(k and k in t for k in e.get('keys', [])) and (not e.get('keys2') or any(k and k in t for k in e['keys2'])):
             out.append(e['text'])
         if len(out) >= limit + 8: break
     return out
@@ -111,6 +111,33 @@ def system_prompt(b, c, cfg, recalled=None, lore=None):
         if locked: txt += L(f"Ainda há {len(locked)} segredo(s) trancado(s): {{{{char}}}} esconde, desconversa ou só insinua que existe algo, sem contar o que é.",
                             f"There are still {len(locked)} locked secret(s): {{{{char}}}} hides them, deflects, or only hints that something exists, without telling what it is.")
         P.append(txt)
+    cast = b.get('cast') or []
+    if cast:
+        P.append(L("## Outros personagens da cena\n", "## Other characters in the scene\n") + '\n'.join(f"- {x['name']}" + (f": {x['desc']}" if x.get('desc') else '') for x in cast)
+                 + L("\nVocê também dá voz a eles quando aparecem.", "\nYou also voice them when they appear."))
+        if mods.get('affinity'):
+            ab = st.get('aff_by') or {}
+            P.append(L("Afinidade de cada um por {{user}}: ", "Each one's affinity for {{user}}: ") + ', '.join(f"{x['name']} {ab.get(x['name'], 0)}" for x in cast)
+                     + L(f". Quando mudar, inclua na marca de afinidade: <afinidade>{{{{char}}}}:+N; Nome:-N</afinidade>.", f". When it changes, include it in the affinity tag: <affinity>{{{{char}}}}:+N; Name:-N</affinity>."))
+    vs = b.get('vars') or []
+    if mods.get('status') and vs:
+        cur = st.get('vars') or {}
+        def rng(v): return f" ({fmt(v['min'])}–{fmt(v['max'])})" if v.get('min') is not None and v.get('max') is not None else ''
+        P.append(L("## Estado do jogo (valores atuais)\n", "## Game state (current values)\n") + '\n'.join(f"- {v['label']} [{v['key']}]: {fmt(cur.get(v['key'], v.get('default')))}{rng(v)}" for v in vs)
+                 + L('\nQuando algo mudar na cena, escreva no fim, só com o que mudou: <estado>{"chave": +N}</estado> (números = quanto mudou, ex.: +1 ou -2; textos = o novo valor). '
+                     'Não cite esses números no texto da história: mostre a mudança pela narração.',
+                     '\nWhen something changes in the scene, write at the end, only with what changed: <state>{"key": +N}</state> (numbers = how much it changed, e.g. +1 or -2; text = the new value). '
+                     'Do not mention these numbers in the story text: show the change through narration.'))
+    names = expr_names(b)
+    if mods.get('expr') and names:
+        P.append(L("## Expressões\nNo fim de cada resposta, escreva a expressão de {{char}} com <expressão>nome</expressão>, usando exatamente um destes nomes: ",
+                   "## Expressions\nAt the end of every reply, write {{char}}'s expression as <expression>name</expression>, using exactly one of these names: ") + ', '.join(names) + '.')
+    if mods.get('choices'):
+        P.append(L("## Escolhas\nTermine cada resposta com 2 a 4 opções numeradas e curtas do que {{user}} pode fazer (1. … 2. …). {{user}} também pode fazer outra coisa.",
+                   "## Choices\nEnd every reply with 2 to 4 short numbered options of what {{user}} can do (1. … 2. …). {{user}} may also do something else."))
+    if mods.get('dice'):
+        P.append(L("## Dados\nQuando o resultado de uma ação for incerto, peça um teste a {{user}} (ex.: \"role um d20\"). Mensagens de {{user}} que começam com 🎲 são rolagens reais: respeite o resultado (no d20, 1 = desastre, 20 = sucesso brilhante).",
+                   "## Dice\nWhen the outcome of an action is uncertain, ask {{user}} for a check (e.g. \"roll a d20\"). {{user}}'s messages starting with 🎲 are real rolls: respect the result (on a d20, 1 = disaster, 20 = brilliant success)."))
     facts = (b.get('facts') or []) + (c.get('facts') or [])
     if facts:
         P.append(L("## Fatos que {{char}} sempre lembra\n", "## Facts {{char}} always remembers\n") + '\n'.join('- ' + f for f in facts))
@@ -151,7 +178,7 @@ def build(b, c, cfg, recalled=None):
     out = [{'role': 'system', 'content': sysm}]
     for m in hist:
         role = 'assistant' if m['role'] == 'bot' else 'user'
-        text = m['text']
+        text = subst(m['text'], b, c.get('persona') or {})        # {{user}}/{{char}} de aberturas importadas viram os nomes
         mods = b.get('modules') or {}
         if role == 'assistant' and m.get('thought') and mods.get('monologue'):
             text = f"<{THINK_TAG()}>{m['thought']}</{THINK_TAG()}>\n{text}"
@@ -218,15 +245,61 @@ def format_reminder(b):
     mods = b.get('modules') or {}; parts = []
     if mods.get('monologue'): parts.append(L('comece com <pensamento>…</pensamento> (o que {{char}} pensa de verdade)', 'start with <thought>…</thought> (what {{char}} really thinks)'))
     if mods.get('affinity'): parts.append(L(f'termine com <afinidade>+N</afinidade> ou <afinidade>-N</afinidade> (0 a {AFF_STEP})', f'end with <affinity>+N</affinity> or <affinity>-N</affinity> (0 to {AFF_STEP})'))
+    if mods.get('status') and b.get('vars'): parts.append(L('se o estado do jogo mudou, <estado>{…}</estado> só com o que mudou', 'if the game state changed, <state>{…}</state> with only what changed'))
+    if mods.get('expr') and expr_names(b): parts.append(L('a expressão em <expressão>nome</expressão>', 'the expression as <expression>name</expression>'))
+    if mods.get('choices'): parts.append(L('2 a 4 opções numeradas no fim', '2 to 4 numbered options at the end'))
     return subst(L('Formato: ', 'Format: ') + '; '.join(parts) + '.', b, {}) if parts else ''
 
 
 THINK_RE = re.compile(r'<(pensamento|thought|think|pensando)>(.*?)(</\1>|$)', re.S | re.I)
-AFF_RE = re.compile(r'<(?:afinidade|affinity)>\s*([+-]?\s*\d+)\s*(?:</(?:afinidade|affinity)>)?', re.I)
+AFF_RE = re.compile(r'<(?:afinidade|affinity)>\s*([^<\n]*?)\s*(?:</(?:afinidade|affinity)>|$)', re.I | re.M)
+EXPR_RE = re.compile(r'<(?:expressão|expressao|expression|emoção|emocao|emotion)>\s*([^<\n]+?)\s*(?:</[^>]*>|$)|<img\s*(?:src)?\s*=\s*["\']?([^"\'>\s]+)["\']?\s*/?>', re.I | re.M)
+STATE_RE = re.compile(r'<(?:estado|state)>\s*(\{[\s\S]*?\})\s*(?:</(?:estado|state)>|$)', re.I)
 
 
-def parse_reply(text):
-    """separa o monólogo e a afinidade do texto mostrado"""
+def fmt(v):
+    if isinstance(v, float) and v.is_integer(): return str(int(v))
+    return str(v)
+
+
+def expr_names(b):
+    a = b.get('assets') or []
+    em = [x['name'] for x in a if x.get('kind') == 'emotion'] or [x['name'] for x in a]
+    seen, out = set(), []
+    for n in em:
+        if n.lower() not in seen: seen.add(n.lower()); out.append(n)
+    return out[:80]
+
+
+def match_expr(b, name):
+    """nome que o modelo escreveu → nome de uma imagem do bot (exato, sem acento/maiúscula, ou contido)"""
+    if not name: return ''
+    norm = lambda s: re.sub(r'[^a-z0-9]', '', s.lower().replace('ã', 'a').replace('ç', 'c').replace('é', 'e').replace('ê', 'e').replace('í', 'i').replace('ó', 'o').replace('õ', 'o'))
+    n = norm(name); names = [x['name'] for x in b.get('assets') or []]
+    for x in names:
+        if norm(x) == n: return x
+    for x in names:
+        if n and (n in norm(x) or norm(x) in n): return x
+    return ''
+
+
+def parse_reply(text, b=None):
+    """separa do texto mostrado: monólogo, afinidade (geral e por personagem), expressão e mudanças no estado do jogo"""
+    extra = {'expr': '', 'vars': {}, 'aff_by': {}}
+    for m in EXPR_RE.finditer(text):
+        nm = (m.group(1) or m.group(2) or '').strip()
+        if nm and b is not None: extra['expr'] = match_expr(b, nm) or extra['expr']
+    text = EXPR_RE.sub('', text)
+    m = re.search(r'([^\s<>]{2,40})?\s*</(?:expressão|expressao|expression|emoção|emocao|emotion)\b[^<\n]*>?', text, re.I)   # "happy</expression" sem a abertura
+    if m:
+        if m.group(1) and b is not None and not extra['expr']: extra['expr'] = match_expr(b, m.group(1))
+        text = text[:m.start()] + text[m.end():]
+    for m in STATE_RE.finditer(text):
+        raw = re.sub(r':\s*\+(\d)', r': \1', m.group(1)).replace("'", '"')
+        try:
+            for k, v in json.loads(raw).items(): extra['vars'][re.sub(r'[^a-z0-9_]', '_', str(k).strip().lower())] = v
+        except ValueError: pass
+    text = STATE_RE.sub('', text)
     thought = ''
     m = THINK_RE.search(text)
     if m:
@@ -239,14 +312,23 @@ def parse_reply(text):
         m2 = re.match(r'\s*<([a-z]{1,12})>(.*?)</\1>', text, re.S | re.I)
         if m2 and m2.group(1).lower() not in ('afinidade', 'affinity') and len(m2.group(2)) < 600:
             thought = m2.group(2).strip(); text = text[m2.end():]
-    d = 0
+    d = 0; cname = ((b or {}).get('name') or '').lower()
     for a in AFF_RE.findall(text):
-        try: d += int(str(a).replace(' ', ''))
-        except ValueError: pass
+        for part in re.split(r'[;,]', a):
+            if ':' in part:
+                nm, _, val = part.rpartition(':'); nm = nm.strip()
+                try: v = int(val.replace(' ', '').replace('+', ''))
+                except ValueError: continue
+                if nm.lower() in ('{{char}}', cname) or (cname and nm.lower() in cname): d += v
+                else: extra['aff_by'][nm] = extra['aff_by'].get(nm, 0) + v
+            else:
+                try: d += int(part.replace(' ', '').replace('+', ''))
+                except ValueError: pass
     text = AFF_RE.sub('', text)
     text = re.sub(r'</?(afinidade|affinity|pensamento|thought|think|pensando)\b[^<\n]*>?', '', text, flags=re.I)   # marcas quebradas (sem ">")
     text = re.sub(r'</?[a-z]{1,12}\s*/?>', '', text, flags=re.I)   # sobras de marcas (o texto do RP não usa HTML)
-    return text.strip(), thought, max(-AFF_STEP, min(AFF_STEP, d))
+    extra['aff_by'] = {k: max(-AFF_STEP, min(AFF_STEP, v)) for k, v in extra['aff_by'].items()}
+    return text.strip(), thought, max(-AFF_STEP, min(AFF_STEP, d)), extra
 
 
 def summary_messages(b, c, upto):

@@ -10,6 +10,7 @@
 - **Deep.** Automatic summaries, pinned facts, search through old messages and a lorebook: bots remember things from hundreds of messages ago.
 - **Rich characters.** A creator with identity, world, appearance, personality, background, greetings, game rules and modules: inner monologue, secrets unlocked by access level, an affinity meter and a reply style.
 - **Ready to chat.** Comes with four characters, each showing off different features: Marie (manipulative industrial heiress, access-level secrets), Sora (shy neighbor with a secret crush, inner monologue and affinity), Vex (cyberpunk hacker-mercenary, mission-style scenes) and Elowen (elven druid, choice-driven fantasy RPG).
+- **Game mechanics.** Expression images (the bot shows the right face for each reply; generate a basic set in one click), a status panel with game variables the bot updates (day, health, money…), clickable choices, real dice rolls (`/d20`, `/2d6+3` or the 🎲 button), per-character affinity for side characters, and a choice of opening scene.
 - **Compatible.** Imports and exports *Character Card V2* files (`.png`/`.json`) from chub.ai, SillyTavern and similar apps.
 - **Portraits (optional).** Generates the bot's face with ComfyUI or Stable Diffusion WebUI (A1111/Forge), or you can upload any image.
 - **Many languages.** The interface is in English and Portuguese (EN/PT button at the top). Bots reply in the language you write in: tested with Gemory 26B in English, Portuguese, Spanish, French, German, Italian, Russian, Japanese, Korean and Chinese, all with natural roleplay. Smaller models do best in English, Portuguese and Spanish.
@@ -74,7 +75,7 @@ Then click **Start**. The next times, `python iniciar.py` opens straight into th
 
 **Atualizações:** quando sai uma versão nova, aparece o botão **✨ Versão x.y** no topo; um clique atualiza sem mexer nos seus bots, conversas e modelos.
 
-**Destaques:** criador de personagens com inspiração por IA (✨), segredos e afinidade, rostos gerados, cartões do chub.ai e do SillyTavern, interface em português e inglês, e o bot responde na língua em que você escrever.
+**Destaques:** criador de personagens com inspiração por IA (✨), expressões com imagens, painel de status, escolhas clicáveis, dados, segredos e afinidade, rostos gerados, cartões do chub.ai e do SillyTavern, interface em português e inglês, e o bot responde na língua em que você escrever.
 
 ## License
 MIT. Models have their own licenses; check each model's page.
