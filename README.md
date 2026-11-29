@@ -9,6 +9,7 @@
 - **Unfiltered.** Uses *abliterated* models (no refusals) and adds no censorship on top.
 - **Deep.** Automatic summaries, pinned facts, search through old messages and a lorebook: bots remember things from hundreds of messages ago.
 - **Rich characters.** A creator with identity, world, appearance, personality, background, greetings, game rules and modules: inner monologue, secrets unlocked by access level, an affinity meter and a reply style.
+- **Ready to chat.** Comes with four characters, each showing off different features: Marie (manipulative industrial heiress, access-level secrets), Sora (shy neighbor with a secret crush, inner monologue and affinity), Vex (cyberpunk hacker-mercenary, mission-style scenes) and Elowen (elven druid, choice-driven fantasy RPG).
 - **Compatible.** Imports and exports *Character Card V2* files (`.png`/`.json`) from chub.ai, SillyTavern and similar apps.
 - **Portraits (optional).** Generates the bot's face with ComfyUI or Stable Diffusion WebUI (A1111/Forge), or you can upload any image.
 - **Many languages.** The interface is in English and Portuguese (EN/PT button at the top). Bots reply in the language you write in: tested with Gemory 26B in English, Portuguese, Spanish, French, German, Italian, Russian, Japanese, Korean and Chinese, all with natural roleplay. Smaller models do best in English, Portuguese and Spanish.
@@ -66,7 +67,7 @@ Then click **Start**. The next times, `python iniciar.py` opens straight into th
 
 ## Resumo em português
 
-O **Oniria** é um chat de personagens com IA que roda inteiro no seu computador: sem filtros (modelos *abliterated*), com memória longa (resumo automático, fatos fixos, busca nas conversas antigas e lorebook) e um criador de bots completo, com monólogo interior, segredos por nível de acesso e afinidade. Importa e exporta cartões do chub.ai e do SillyTavern. A interface tem **português e inglês** (botão PT/EN no topo), e o bot responde na língua em que você escrever: testado em português, inglês, espanhol, francês, alemão, italiano, russo, japonês, coreano e chinês.
+O **Oniria** é um chat de personagens com IA que roda inteiro no seu computador: sem filtros (modelos *abliterated*), com memória longa (resumo automático, fatos fixos, busca nas conversas antigas e lorebook) e um criador de bots completo, com monólogo interior, segredos por nível de acesso e afinidade. Já vem com quatro personagens (Marie, Sora, Vex e Elowen), cada uma mostrando recursos diferentes. Importa e exporta cartões do chub.ai e do SillyTavern. A interface tem **português e inglês** (botão PT/EN no topo), e o bot responde na língua em que você escrever: testado em português, inglês, espanhol, francês, alemão, italiano, russo, japonês, coreano e chinês.
 
 **Como usar:** instale o [Python 3.9+](https://www.python.org/downloads/) (no Windows marque *Add Python to PATH*), baixe o projeto (`git clone` ou o ZIP do botão verde *Code*) e rode `python iniciar.py`. O navegador abre sozinho e a tela **Antes de conversar** baixa o motor e um modelo do tamanho da sua placa de vídeo. Para desligar, use o botão ⏻ ou Ctrl+C no terminal. Já tem um `.gguf`? Use **+ Já tenho um arquivo .gguf**. Rostos dos bots: ComfyUI, Stable Diffusion WebUI ou enviar uma imagem, no menu do modelo → *Imagens*.
 

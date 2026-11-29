@@ -63,6 +63,7 @@ class App(Adw.Application):
         # links externos (chub.ai etc.) abrem no navegador do sistema; o app fica só com a página local
         if kind == WebKit.PolicyDecisionType.NEW_WINDOW_ACTION or kind == WebKit.PolicyDecisionType.NAVIGATION_ACTION:
             uri = decision.get_navigation_action().get_request().get_uri()
+            if uri and uri.startswith('oniria://fechar'): decision.ignore(); GLib.idle_add(self.win.close); return True   # ⏻ na página: fecha o app
             if uri and not uri.startswith(URL) and not uri.startswith('about:') and uri.startswith('http'):
                 Gtk.UriLauncher.new(uri).launch(self.win, None, None, None); decision.ignore(); return True
         return False

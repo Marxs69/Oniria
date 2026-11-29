@@ -48,6 +48,8 @@ const EN = {
   'Você (padrão)': 'You (default)', 'Conversas novas começam com estes dados. Mudanças feitas dentro de uma conversa ficam só nela.': 'New chats start with these details. Changes made inside a chat stay in that chat.',
   'Você (padrão das conversas novas)': 'You (default for new chats)',
   'Ligar o modelo': 'Turn the model on', 'O modelo está desligado.': 'The model is off.',
+  'Criar bot': 'Create bot', 'Comece um personagem do zero': 'Start a character from scratch',
+  'Desligar': 'Shut down', 'Apagar': 'Delete',
   'Pasta de modelos: ': 'Models folder: ', 'Imagens (rostos)': 'Images (portraits)', 'Nenhum (só enviar imagens)': 'None (upload images only)', 'Stable Diffusion WebUI (A1111 / Forge)': 'Stable Diffusion WebUI (A1111 / Forge)', 'Mudar endereço…': 'Change address…', 'Endereço do Stable Diffusion WebUI (aberto com --api):': 'Stable Diffusion WebUI address (started with --api):', 'Modelo de imagem: ': 'Image model: ', 'Arquivo não encontrado: ': 'File not found: ', 'Fora da pasta de modelos: ': 'Outside the models folder: ',
   'Escolher modelo (.gguf)': 'Choose a model (.gguf)', 'Escolher modelo de embeddings (.gguf)': 'Choose an embeddings model (.gguf)', 'Escolher modelo de imagem': 'Choose an image model',
   'Escolher a pasta do ComfyUI (a que tem main.py)': 'Choose the ComfyUI folder (the one with main.py)', 'Sem subpastas.': 'No subfolders.', 'Nenhum arquivo {0} aqui.': 'No {0} files here.',

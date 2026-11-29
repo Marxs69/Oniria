@@ -242,7 +242,7 @@ body { display: flex; flex-direction: column; overflow: hidden; }
 .msgs { flex: 1; min-height: 0; }
 .composer { flex: none; background: rgba(15,13,20,.7); backdrop-filter: blur(10px); border-radius: 12px 12px 0 0; }
 .msg.bot .bub, .msg.intro .txt { background: rgba(23,20,31,.55); border-radius: var(--radius); padding: 8px 12px; backdrop-filter: blur(6px); }
-.msg .txt em { color: #e2d4ff; font-style: italic; }
+.msg .txt em { color: #c9a2ff; font-style: italic; text-shadow: 0 0 12px rgba(184,132,255,.25); }
 /* rosto do "Você" */
 .ubtn { padding: 6px 10px; font-size: 15px; }
 .faceed { display: flex; gap: 12px; align-items: flex-start; }
@@ -262,3 +262,14 @@ body.app .mid { background: rgba(4,3,8,.35); }
 body.app .composer { background: rgba(10,9,16,.7); }
 body.app .card, body.app .creator fieldset, body.app .sec { background: rgba(23,20,31,.72); }
 body.app #boot { background: radial-gradient(ellipse at 50% 38%, rgba(37,27,61,.82) 0%, rgba(18,15,27,.86) 55%, rgba(10,9,16,.9) 100%); }
+
+/* card de criar bot (biblioteca vazia): borda tracejada e a estrela no centro */
+.card.new { border: 2px dashed rgba(184,132,255,.45); background: transparent; align-items: center; justify-content: center; min-height: 100%; aspect-ratio: auto; }
+.card.new:hover { border-color: var(--acc); background: rgba(127,91,214,.08); }
+.card.new .pic { background: none; display: grid; place-items: center; width: 100%; }
+.card.new .pic svg { width: 64px; height: 64px; filter: drop-shadow(0 0 14px rgba(184,132,255,.6)); transition: transform .4s ease; }
+.card.new:hover .pic svg { transform: rotate(90deg) scale(1.1); }
+.card.new .pic path { fill: #d9c2ff; }
+.card.new .body { align-items: center; text-align: center; }
+
+.modal.ask { max-width: 420px; } .modal.ask p { font-size: 15px; margin: 4px 0 14px; }

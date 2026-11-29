@@ -6,6 +6,18 @@ const api = async (path, opt = {}) => {
   const r = await fetch(path, Object.assign({ headers: { 'Content-Type': 'application/json' } }, opt, opt.body && typeof opt.body !== 'string' && !(opt.body instanceof Blob) && !(opt.body instanceof ArrayBuffer) ? { body: JSON.stringify(opt.body) } : {}));
   const j = await r.json().catch(() => ({})); if (!r.ok) throw new Error(j.error || r.statusText); return j;
 };
+/* confirmação no estilo do app: ask('Texto?', 'Botão') → Promise<bool> */
+function ask(msg, okTxt, danger) {
+  return new Promise(res => {
+    const bg = el('div', 'modal-bg'), m = el('div', 'modal ask'); bg.append(m); document.body.append(bg);
+    m.append(el('p', '', msg));
+    const row = el('div', 'row'), no = el('button', 'btn ghost', t('Cancelar')), ok = el('button', 'btn' + (danger ? ' red' : ''), okTxt || 'OK');
+    const done = v => { bg.remove(); document.removeEventListener('keydown', key); res(v); };
+    const key = e => { if (e.key === 'Escape') done(false); if (e.key === 'Enter') done(true); };
+    no.onclick = () => done(false); ok.onclick = () => done(true); bg.onclick = e => { if (e.target === bg) done(false); };
+    document.addEventListener('keydown', key); row.append(no, ok); m.append(row); ok.focus();
+  });
+}
 let toastT = 0;
 const toast = (m, ms = 3000) => { const t = $('#toast'); t.textContent = m; t.hidden = false; clearTimeout(toastT); toastT = setTimeout(() => t.hidden = true, ms); };
 const imgUrl = n => n ? '/img/' + encodeURIComponent(n) : '';
@@ -132,7 +144,11 @@ async function route() {
 }
 window.addEventListener('hashchange', route);
 $('#b-new').onclick = () => location.hash = '#/criar';
-$('#b-off').onclick = async () => { if (!confirm(t('Desligar o Oniria e liberar a placa?'))) return; try { await api('/api/shutdown', { method: 'POST' }); } catch {} document.body.innerHTML = '<p style="padding:40px;text-align:center">' + t('Desligado. Pode fechar a aba.') + '</p>'; };
+$('#b-off').onclick = async () => { if (!(await ask(t('Desligar o Oniria e liberar a placa?'), t('Desligar'), true))) return;
+  try { await api('/api/shutdown', { method: 'POST' }); } catch {}
+  if (document.body.classList.contains('app')) { location.href = 'oniria://fechar'; return; }   // janela própria: o app fecha junto
+  window.close();                                                                               // navegador: fecha a aba quando ele permite
+  setTimeout(() => { document.body.innerHTML = '<p style="padding:40px;text-align:center">' + t('Desligado. Pode fechar a aba.') + '</p>'; }, 300); };
 $('#search').oninput = e => { S.q = e.target.value.toLowerCase(); if (!location.hash || location.hash === '#/') drawGrid(); else location.hash = '#/'; };
 $('#b-import').onclick = importHelp;
 function importHelp() {
@@ -159,7 +175,7 @@ function importHelp() {
   const row = el('div', 'row'), ok = el('button', 'btn', t('Escolher arquivo')), no = el('button', 'btn ghost', t('Fechar'));
   ok.onclick = () => { bg.remove(); $('#f-import').click(); }; no.onclick = () => bg.remove(); row.append(no, ok); m.append(row);
 }
-async function delBot(b) { if (!confirm(t('Apagar "{0}" e todas as conversas?', b.name))) return false; await api('/api/bots/' + b.id, { method: 'DELETE' }); toast('Apagado'); return true; }
+async function delBot(b) { if (!(await ask(t('Apagar "{0}" e todas as conversas?', b.name), t('Apagar'), true))) return false; await api('/api/bots/' + b.id, { method: 'DELETE' }); toast('Apagado'); return true; }
 $('#f-import').onchange = async e => {
   const f = e.target.files[0]; if (!f) return; e.target.value = '';
   try { const b = await fetch('/api/import', { method: 'POST', body: await f.arrayBuffer() }).then(r => r.json()); if (b.error) throw new Error(b.error); toast('Importado: ' + b.name); location.hash = '#/criar/' + b.id; }
@@ -183,7 +199,12 @@ function drawGrid() {
   const g = $('#grid'); if (!g) return; g.innerHTML = '';
   const list = S.bots.filter(b => (!S.cat || b.category === S.cat) && (!S.tag || (b.tags || []).includes(S.tag)) &&
     (!S.q || [b.name, b.short, b.category, ...(b.tags || [])].join(' ').toLowerCase().includes(S.q)));
-  if (!list.length) { g.replaceWith(Object.assign(el('div', 'empty'), { id: 'grid' })); $('#grid').append(S.bots.length ? 'Nada com esse filtro.' : t('Nenhum bot ainda. '), S.bots.length ? '' : Object.assign(el('a', '', t('Criar o primeiro')), { href: '#/criar' })); return; }
+  if (!list.length && S.bots.length) { g.replaceWith(Object.assign(el('div', 'empty', t('Nada com esse filtro.')), { id: 'grid' })); return; }
+  if (!S.bots.length) {                                         // biblioteca vazia: card de criar com a estrela do app
+    const c = el('div', 'card new'), pic = el('div', 'pic'); pic.innerHTML = STAR_SVG;
+    const body = el('div', 'body'); body.append(el('h3', '', t('Criar bot')), el('p', '', t('Comece um personagem do zero')));
+    c.append(pic, body); c.onclick = () => location.hash = '#/criar'; g.append(c); return;
+  }
   list.forEach(b => {
     const c = el('div', 'card'), pic = el('div', 'pic'); face(pic, b);
     const body = el('div', 'body'); body.append(el('h3', '', b.name), el('p', '', b.short || b.personality || ''));
@@ -206,7 +227,7 @@ async function room(bid, cid) {
   left.append(Object.assign(el('a', 'btn ghost sm', t('← Explorar')), { href: '#/' }), (() => { const b = el('button', 'btn sm', t('+ Nova conversa')); b.onclick = newChat; return b; })(), el('div', 'dim', t('Conversas')));
   const cl = el('div', 'clist'); left.append(cl);
   list.forEach(c => { const i = el('div', 'ci' + (c.id === S.chat.id ? ' on' : '')); i.append(el('span', '', new Date(c.updated * 1000).toLocaleString(LANG === 'en' ? 'en-US' : 'pt-BR', { dateStyle: 'short', timeStyle: 'short' }) + ' · ' + c.n + ' msgs'));
-    const x = el('button', 'btn ghost sm', '×'); x.title = t('Apagar conversa'); x.onclick = async e => { e.stopPropagation(); if (!confirm(t('Apagar esta conversa?'))) return; await api('/api/chats/' + c.id, { method: 'DELETE' }); location.hash = '#/bot/' + bid; };
+    const x = el('button', 'btn ghost sm', '×'); x.title = t('Apagar conversa'); x.onclick = async e => { e.stopPropagation(); if (!(await ask(t('Apagar esta conversa?'), t('Apagar'), true))) return; await api('/api/chats/' + c.id, { method: 'DELETE' }); location.hash = '#/bot/' + bid; };
     i.append(x); i.onclick = () => location.hash = '#/chat/' + c.id; cl.append(i); });
   // mensagens e campo
   const msgs = el('div', 'msgs'); msgs.id = 'msgs'; mid.append(msgs);
@@ -236,7 +257,7 @@ function msgEl(m, i) {
   const tb = (t, title, fn) => { const x = el('button', '', t); x.title = title; x.onclick = fn; tools.append(x); };
   tb('✎', t('Editar'), () => editMsg(i, tx));
   if (last && m.role === 'bot') tb('↻', t('Gerar outra resposta'), () => !S.busy && act('regen', {}));
-  tb('✂', t('Apagar daqui para baixo'), async () => { if (!confirm(t('Apagar esta mensagem e as seguintes?'))) return; S.chat = await api(`/api/chats/${S.chat.id}/cut`, { method: 'POST', body: { i } }); drawMsgs(); drawPanel($('.right')); });
+  tb('✂', t('Apagar daqui para baixo'), async () => { if (!(await ask(t('Apagar esta mensagem e as seguintes?'), t('Apagar'), true))) return; S.chat = await api(`/api/chats/${S.chat.id}/cut`, { method: 'POST', body: { i } }); drawMsgs(); drawPanel($('.right')); });
   bub.append(tools); d.append(av, bub); return d;
 }
 function drawMsgs() { const box = $('#msgs'); box.innerHTML = ''; S.chat.msgs.forEach((m, i) => box.append(msgEl(m, i))); box.scrollTop = box.scrollHeight; }
