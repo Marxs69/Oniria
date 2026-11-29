@@ -209,6 +209,7 @@ async function room(bid, cid) {
     const x = el('button', 'btn ghost sm', '×'); x.title = t('Apagar conversa'); x.onclick = async e => { e.stopPropagation(); if (!confirm(t('Apagar esta conversa?'))) return; await api('/api/chats/' + c.id, { method: 'DELETE' }); location.hash = '#/bot/' + bid; };
     i.append(x); i.onclick = () => location.hash = '#/chat/' + c.id; cl.append(i); });
   // mensagens e campo
+  if (S.bot.image) mid.style.setProperty('--chatbg', `url("${imgUrl(S.bot.image)}")`);   // fundo: o rosto do bot bem borrado
   const msgs = el('div', 'msgs'); msgs.id = 'msgs'; mid.append(msgs);
   const comp = el('div', 'composer'), ta = el('textarea'); ta.placeholder = t('Escreva… (Enter envia, Shift+Enter quebra linha)'); ta.id = 'input';
   const send = el('button', 'btn', t('Enviar')); send.id = 'send';
@@ -221,12 +222,12 @@ async function room(bid, cid) {
   drawMsgs(); drawPanel(right);
   ta.focus();
 }
-async function newChat() { S.chat = await api('/api/chats', { method: 'POST', body: { bot: S.bot.id, persona: S.chat ? S.chat.persona : undefined } }); location.hash = '#/chat/' + S.chat.id; }
+async function newChat() { S.chat = await api('/api/chats', { method: 'POST', body: { bot: S.bot.id } }); location.hash = '#/chat/' + S.chat.id; }
 
 function msgEl(m, i) {
   const b = S.bot, per = S.chat.persona || {}, d = el('div', 'msg ' + m.role);
   if (m.role === 'intro') { d.append(el('div', 'txt', m.text)); d.firstChild.style.flex = '1'; return d; }
-  const av = el('div', 'av'); if (m.role === 'bot') face(av, b); else av.textContent = (per.name || 'V').slice(0, 1).toUpperCase();
+  const av = el('div', 'av'); if (m.role === 'bot') face(av, b); else face(av, { image: per.image, name: per.name || 'V' });
   const bub = el('div', 'bub'), who = el('div', 'who', m.role === 'bot' ? b.name : (per.name || t('Você')));
   if (m.aff) who.append(el('span', 'aff ' + (m.aff > 0 ? 'good' : 'bad'), (m.aff > 0 ? '♥ +' : '♥ ') + m.aff));
   bub.append(who);
@@ -277,6 +278,32 @@ async function act(kind, body) {
 
 /* painel lateral: rosto, nome, descrição; modelo, memória, histórias, afinidade, você */
 function sec(title, open) { const d = el('details', 'sec'); d.open = !!open; d.append(el('summary', '', title)); const body = el('div'); d.append(body); return [d, body]; }
+/* rosto do "Você": enviar imagem ou gerar (mesmo gerador dos bots) */
+function faceEditor(obj, onChange) {
+  const w = el('div', 'faceed'), f = el('div', 'face sm'); face(f, { image: obj.image, name: obj.name || 'V' });
+  const fi = el('input'); fi.type = 'file'; fi.accept = 'image/*'; fi.hidden = true;
+  const up = el('button', 'btn ghost sm', t('Enviar imagem')); up.type = 'button'; up.onclick = () => fi.click();
+  fi.onchange = async () => { const fl = fi.files[0]; if (!fl) return; const r = await fetch('/api/upload', { method: 'POST', body: await fl.arrayBuffer() }).then(r => r.json()); obj.image = r.image; face(f, obj); onChange(r.image); };
+  const gp = el('input'); gp.placeholder = t('Tags da imagem (ex.: 1boy, short black hair, hoodie)'); gp.value = obj.img_prompt || '';
+  const gen = el('button', 'btn sm', t('Gerar rosto')); gen.type = 'button';
+  gen.onclick = async () => { gen.disabled = true; gen.textContent = t('Gerando…'); try { const r = await api('/api/portrait', { method: 'POST', body: { style: obj.img_style || 'anime', prompt: gp.value || obj.about || '' } }); obj.image = r.image; obj.img_prompt = gp.value; face(f, obj); onChange(r.image); } catch (e) { toast(t('Não deu para gerar: ') + e.message, 6000); } gen.disabled = false; gen.textContent = t('Gerar rosto'); };
+  const rm = el('button', 'btn ghost sm', '×'); rm.type = 'button'; rm.title = t('Tirar imagem'); rm.onclick = () => { obj.image = ''; face(f, obj); onChange(''); };
+  const btns = el('div', 'row'); btns.append(up, gen, rm);
+  w.append(f, el('div', 'faceed-r'), fi); w.lastChild.previousSibling.append(btns, gp); return w;
+}
+/* 👤 "Você" padrão: nome, gênero, idade, sobre e rosto com que as conversas novas começam */
+async function userModal() {
+  const u = await api('/api/user'); const bg = el('div', 'modal-bg'), m = el('div', 'modal'); bg.append(m); document.body.append(bg); bg.onclick = e => { if (e.target === bg) bg.remove(); };
+  m.append(el('h2', '', t('Você (padrão)')), el('p', 'dim', t('Conversas novas começam com estes dados. Mudanças feitas dentro de uma conversa ficam só nela.')));
+  m.append(faceEditor(u, () => {}));
+  const nm = el('input'); nm.value = u.name || ''; const ag = el('input'); ag.value = u.age || ''; const g = genderField(u.gender);
+  const ab = el('textarea'); ab.value = u.about || ''; ab.placeholder = t('Aparência, história, personalidade…');
+  const r3 = el('div', 'three'); r3.append(field(t('Nome'), nm), field(t('Idade'), ag), field(t('Gênero'), g.node)); m.append(r3, field(t('Sobre você'), ab));
+  const row = el('div', 'row'), no = el('button', 'btn ghost', t('Cancelar')), ok = el('button', 'btn', t('Salvar'));
+  no.onclick = () => bg.remove();
+  ok.onclick = async () => { await api('/api/user', { method: 'POST', body: { name: nm.value, age: ag.value, gender: g.value, about: ab.value, image: u.image || '', img_prompt: u.img_prompt || '' } }); bg.remove(); toast(t('Salvo')); };
+  row.append(no, ok); m.append(row);
+}
 /* gênero: lista masculino / feminino / outro (outro abre um campo para especificar) */
 const GENDERS = () => [t('Masculino'), t('Feminino'), t('Outro')];
 const G_ALIAS = { 0: /^(masculino|male|homem|man|m)$/i, 1: /^(feminino|female|mulher|woman|f)$/i };
@@ -309,10 +336,14 @@ function drawPanel(right) {
   }
   // você
   { const [d, body] = sec(t('Você'), o(false)), per = c.persona || {}, inputs = {};
-    [['name', t('Nome')], ['gender', t('Gênero')], ['age', t('Idade')], ['relation', t('Relação com {0}', b.name)]].forEach(([k, t]) => { if (k === 'gender') { const g = genderField(per.gender); inputs.gender = g; body.append(field(t, g.node)); return; } const i = el('input'); i.value = per[k] || ''; inputs[k] = i; body.append(field(t, i)); });
+    body.append(el('div', 'dim', t('Só nesta conversa. O padrão das conversas novas fica no botão 👤 do topo.')));
+    const pf = faceEditor(per, img => { per.image = img; });
+    body.append(pf);
+    [['name', t('Nome')], ['gender', t('Gênero')], ['age', t('Idade')], ['relation', t('Relação com {0}', b.name)]].forEach(([k, lab]) => { if (k === 'gender') { const g = genderField(per.gender); inputs.gender = g; body.append(field(lab, g.node)); return; } const i = el('input'); i.value = per[k] || ''; inputs[k] = i; body.append(field(lab, i)); });
     const ab = el('textarea'); ab.value = per.about || ''; ab.placeholder = t('Aparência, história, personalidade…'); inputs.about = ab; body.append(field(t('Sobre você'), ab));
-    const sv = el('button', 'btn sm', t('Salvar')); sv.onclick = async () => { const p = {}; for (const k in inputs) p[k] = inputs[k].value; S.chat = await api(`/api/chats/${c.id}/persona`, { method: 'POST', body: p }); await api('/api/user', { method: 'POST', body: { name: p.name, gender: p.gender, age: p.age, about: p.about } }); toast('Salvo'); drawMsgs(); };
-    body.append(sv); right.append(d); }
+    const sv = el('button', 'btn sm', t('Salvar')); sv.onclick = async () => { const p = { image: per.image || '' }; for (const k in inputs) p[k] = inputs[k].value; S.chat = await api(`/api/chats/${c.id}/persona`, { method: 'POST', body: p }); toast(t('Salvo')); drawMsgs(); };
+    const rs = el('button', 'btn ghost sm', t('Usar o padrão')); rs.onclick = async () => { const u = await api('/api/user'); S.chat = await api(`/api/chats/${c.id}/persona`, { method: 'POST', body: { name: u.name, gender: u.gender, age: u.age, about: u.about, image: u.image || '' } }); drawMsgs(); drawPanel(right); };
+    const rw = el('div', 'row'); rw.append(rs, sv); body.append(rw); right.append(d); }
   // memória
   { const [d, body] = sec(t('Memória'), o(false));
     body.append(el('div', 'dim', t('Fatos fixos desta conversa (o bot nunca esquece):')));
@@ -497,6 +528,11 @@ async function bootScreen(first) {
     const su = info.setup;
     if (!info.ready && (!su.llama || !su.model) && info.steps.every(x => x.k !== 'llm' || !x.pct)) { setupPanel(su); return; }
     $('#boot-setup').hidden = true; $('#boot .prog').hidden = false;
+    let sb = $('#boot-start');
+    if (!info.ready && info.phase !== 'loading' && su.llama && su.model) {         // modelo parado (não está carregando): oferece ligar
+      if (!sb) { sb = el('button', 'btn', t('Ligar o modelo')); sb.id = 'boot-start'; sb.onclick = async () => { sb.disabled = true; await api('/api/start', { method: 'POST' }); }; $('#boot .prog').append(sb); }
+      sb.hidden = false; sb.disabled = false; $('#boot-e').textContent = ''; $('#boot-l').textContent = info.error ? t('Erro: ') + info.error : t('O modelo está desligado.'); return;
+    } else if (sb) sb.hidden = true;
     shown = Math.max(shown, info.pct); $('#boot-bar').style.width = (shown * 100).toFixed(1) + '%';
     $('#boot-l').textContent = info.error ? t('Erro: ') + info.error : `${t(info.label)} · ${Math.round(shown * 100)}%`;
     $('#boot-e').textContent = info.ready ? '' : fmtEta(info.eta);
@@ -513,6 +549,7 @@ async function bootScreen(first) {
 
 (() => {   // textos fixos da página e botão de idioma
   document.documentElement.lang = LANG === 'en' ? 'en' : 'pt-BR';
+  { const ub = el('button', 'btn ghost ubtn', '👤'); ub.title = t('Você (padrão das conversas novas)'); ub.onclick = userModal; $('#search').after(ub); }
   $('#search').placeholder = t('Buscar bots…'); $('#b-import').textContent = t('Importar'); $('#b-new').textContent = t('+ Criar bot'); $('#b-off').title = t('Desligar tudo (libera a placa)');
   $('#boot-l').textContent = t('Preparando…');
   const lb = el('button', 'btn ghost lang', LANG === 'en' ? 'PT' : 'EN'); lb.title = LANG === 'en' ? 'Mudar para português' : 'Switch to English';

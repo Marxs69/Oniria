@@ -28,7 +28,7 @@ DEF_CONFIG = {
     'examples_done': False,                  # bots de exemplo já importados (uma vez só)
     'load_secs': 22.0,                       # quanto o modelo leva para carregar (média das últimas vezes; a tela de loading usa)
 }
-DEF_USER = {'name': 'Você', 'gender': '', 'age': '', 'about': ''}
+DEF_USER = {'name': 'Você', 'gender': '', 'age': '', 'about': '', 'image': '', 'img_style': 'anime', 'img_prompt': ''}   # "Você" padrão das conversas novas
 
 
 def _p(*a):
@@ -194,7 +194,7 @@ def new_chat(bid, persona=None):
     b = bot(bid)
     if not b: raise ValueError('Bot não existe')
     u = user()
-    per = {'name': u['name'], 'gender': u['gender'], 'age': u['age'], 'relation': '', 'about': u['about']}
+    per = {'name': u['name'], 'gender': u['gender'], 'age': u['age'], 'relation': '', 'about': u['about'], 'image': u.get('image', '')}
     per.update({k: str(v)[:2000] for k, v in (persona or {}).items() if k in per})
     c = {'id': new_id('c'), 'bot': bid, 'title': b['name'], 'created': time.time(), 'persona': per,
          'msgs': [], 'facts': [], 'summary': '', 'summarized': 0, 'state': {'affinity': 0, 'unlocked': 0}}

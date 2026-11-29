@@ -33,7 +33,7 @@ def loading_info():
     pct = .05 + ((.10 if emb else 0) if has_emb else .10) + .85 * mp
     cur = next((x for x in steps if not x['done']), None)
     label = 'Pronto' if not cur else ('Carregando o modelo na placa' if cur['k'] == 'llm' else 'Ligando a memória longa')
-    return {'ready': llm, 'pct': round(min(1, pct), 3), 'eta': eta, 'label': label, 'steps': steps, 'error': tr(LOAD['error']) if LOAD['phase'] == 'error' else '',
+    return {'ready': llm, 'phase': LOAD['phase'], 'pct': round(min(1, pct), 3), 'eta': eta, 'label': label, 'steps': steps, 'error': tr(LOAD['error']) if LOAD['phase'] == 'error' else '',
             'setup': setup_info()}
 
 
@@ -540,8 +540,9 @@ class H(BaseHTTPRequestHandler):
             c['msgs'] = c['msgs'][:int(d['i'])]; c['summarized'] = min(c.get('summarized', 0), len(c['msgs']))
             m = store.mem(cid); m['chunks'] = [x for x in m['chunks'] if x['z'] <= len(c['msgs'])]; m['upto'] = min(m.get('upto', 0), len(c['msgs'])); store.save_mem(cid, m)
             return self.send_json(store.save_chat(c))
-        if act == 'persona':
-            c['persona'].update({k: str(v)[:2000] for k, v in d.items() if k in c['persona']}); return self.send_json(store.save_chat(c))
+        if act == 'persona':                                     # "Você" só desta conversa (o padrão fica em /api/user)
+            keys = ('name', 'gender', 'age', 'relation', 'about', 'image')
+            c['persona'].update({k: str(v)[:2000] for k, v in d.items() if k in keys}); return self.send_json(store.save_chat(c))
         if act == 'facts':
             c['facts'] = [str(x)[:500] for x in d.get('facts', []) if str(x).strip()][:40]; return self.send_json(store.save_chat(c))
         if act == 'state':
