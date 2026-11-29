@@ -32,7 +32,8 @@ class App(Adw.Application):
                                                stdout=open(os.path.join(R, 'logs', 'server.log'), 'a'), stderr=subprocess.STDOUT))
         self.win = Adw.ApplicationWindow(application=self, title='Oniria', default_width=1400, default_height=900)
         self.view = WebKit.WebView(); bg = Gdk.RGBA(); bg.parse('#0a0910'); self.view.set_background_color(bg)   # sem clarão branco ao abrir
-        s = self.view.get_settings(); s.set_enable_developer_extras(True); s.set_javascript_can_access_clipboard(True)
+        s = self.view.get_settings(); s.set_enable_developer_extras(False); s.set_javascript_can_access_clipboard(True)
+        self.view.connect('context-menu', self.on_menu)
         self.view.get_network_session().connect('download-started', self.on_download)
         self.view.connect('decide-policy', self.on_policy)
         self.loading = Gtk.Box(); css = Gtk.CssProvider(); css.load_from_string('.oni-wait { background: #0a0910; }')
@@ -47,6 +48,16 @@ class App(Adw.Application):
         if up(URL + '/api/status'):
             self.view.load_uri(URL); self.stack.set_visible_child_name('web'); return False
         return True
+
+    def on_menu(self, view, menu, hit):
+        """botão direito: nada de Voltar/Recarregar/Inspecionar (cara de navegador); em texto, só copiar/colar/recortar"""
+        if not (hit.context_is_editable() or hit.context_is_selection()): return True
+        keep = {WebKit.ContextMenuAction.COPY, WebKit.ContextMenuAction.CUT, WebKit.ContextMenuAction.PASTE, WebKit.ContextMenuAction.DELETE,
+                WebKit.ContextMenuAction.SELECT_ALL, WebKit.ContextMenuAction.SPELLING_GUESS, WebKit.ContextMenuAction.NO_GUESSES_FOUND,
+                WebKit.ContextMenuAction.IGNORE_SPELLING, WebKit.ContextMenuAction.LEARN_SPELLING}
+        for it in list(menu.get_items()):
+            if it.get_stock_action() not in keep: menu.remove(it)
+        return menu.get_n_items() == 0
 
     def on_policy(self, view, decision, kind):
         # links externos (chub.ai etc.) abrem no navegador do sistema; o app fica só com a página local

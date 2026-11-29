@@ -239,8 +239,7 @@ body { display: flex; flex-direction: column; overflow: hidden; }
 .room > aside, .room > .mid { min-height: 0; height: 100%; }
 .room .right { overflow-y: auto; scrollbar-width: thin; }
 .mid { position: relative; isolation: isolate; overflow: hidden; }
-.mid::before { content: ''; position: absolute; inset: -60px; z-index: -2; background: var(--chatbg, none) center/cover no-repeat; filter: blur(48px) saturate(1.3); opacity: .8; }
-.mid::after { content: ''; position: absolute; inset: 0; z-index: -1; background: linear-gradient(180deg, rgba(15,13,20,.55), rgba(15,13,20,.78)); }
+.mid::before { content: ''; position: absolute; inset: -60px; z-index: -2; background: var(--chatbg, none) center/cover no-repeat; filter: blur(48px); }
 .msgs { flex: 1; min-height: 0; }
 .composer { flex: none; background: rgba(15,13,20,.7); backdrop-filter: blur(10px); border-radius: 12px 12px 0 0; }
 .msg.bot .bub, .msg.intro .txt { background: rgba(23,20,31,.55); border-radius: var(--radius); padding: 8px 12px; backdrop-filter: blur(6px); }
