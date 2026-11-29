@@ -186,7 +186,7 @@ $('#f-import').onchange = async e => {
 async function explore() {
   S.bots = await api('/api/bots?lang=' + LANG);
   const v = $('#view'); v.innerHTML = ''; const w = el('div', 'explore'); v.append(w);
-  const cats = el('div', 'chips'), tags = el('div', 'chips'); w.append(cats, tags, el('div', 'grid')); w.lastChild.id = 'grid';
+  const cats = el('div', 'chips'), tags = el('div', 'chips'); w.append(cats, el('div', 'sep'), tags, el('div', 'sep'), el('div', 'grid'));   w.lastChild.id = 'grid';   // categorias | tags | personagens
   const used = [...new Set(S.bots.map(b => b.category).filter(Boolean))], allTags = {};
   S.bots.forEach(b => (b.tags || []).forEach(t => allTags[t] = (allTags[t] || 0) + 1));
   [['', t('Todos')], ...CATS.filter(c => used.includes(c)).map(c => [c, c]), ...used.filter(c => !CATS.includes(c)).map(c => [c, c])].forEach(([k, t]) => {

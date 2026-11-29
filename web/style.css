@@ -273,3 +273,8 @@ body.app #boot { background: radial-gradient(ellipse at 50% 38%, rgba(37,27,61,.
 .card.new .body { align-items: center; text-align: center; }
 
 .modal.ask { max-width: 420px; } .modal.ask p { font-size: 15px; margin: 4px 0 14px; }
+
+/* separadores do explorar: categorias | tags | personagens */
+.explore .sep { height: 1px; margin: 4px 0 14px; background: linear-gradient(90deg, transparent, rgba(184,132,255,.45) 15%, rgba(184,132,255,.45) 85%, transparent); }
+.explore .chips { margin: 0 0 12px; }
+.explore .chips:empty, .explore .chips:empty + .sep { display: none; }
