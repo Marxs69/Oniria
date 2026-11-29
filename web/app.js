@@ -606,4 +606,37 @@ async function bootScreen(first) {
   $('#b-off').before(lb);
   api('/api/config').then(c => { if (c.lang !== LANG) api('/api/config', { method: 'POST', body: { lang: LANG } }); }).catch(() => {});   // o bot responde no idioma da interface
 })();
-status(); route(); bootScreen(true);
+/* ---------- atualização: confere a última versão publicada e oferece atualizar ---------- */
+function notesFor(body) {                                       // as notas da Release têm "## English" e "## Português"
+  const parts = {}; let cur = 'all';
+  String(body || '').split('\n').forEach(l => { const m = l.match(/^##\s*(English|Português|Portugues)/i); if (m) { cur = /^eng/i.test(m[1]) ? 'en' : 'pt'; return; } (parts[cur] = parts[cur] || []).push(l); });
+  return (parts[LANG] || parts.all || parts.en || parts.pt || []).join('\n').trim();
+}
+async function checkUpdate() {
+  let u; try { u = await api('/api/update'); } catch { return; }
+  $('#logo').title = 'Oniria ' + u.current;
+  if (!u.newer || $('#updbtn')) return;
+  const b = el('button', 'btn updbtn', t('✨ Versão {0}', u.latest)); b.id = 'updbtn'; b.title = t('Nova versão disponível'); b.onclick = () => updateModal(u);
+  $('#status').before(b);
+}
+function updateModal(u) {
+  const bg = el('div', 'modal-bg'), m = el('div', 'modal'); bg.append(m); document.body.append(bg); bg.onclick = e => { if (e.target === bg) bg.remove(); };
+  m.append(el('h2', '', t('Nova versão: {0}', u.latest)), el('p', 'dim', t('Você está na versão {0}. Seus bots, conversas e modelos não são tocados.', u.current)));
+  const n = el('div', 'notes'); n.textContent = notesFor(u.notes) || '—'; m.append(n);
+  const row = el('div', 'row'), later = el('button', 'btn ghost', t('Depois')), go = el('button', 'btn', t('Atualizar agora'));
+  later.onclick = () => bg.remove();
+  go.onclick = async () => {
+    go.disabled = true; go.textContent = t('Atualizando…');
+    try {
+      const r = await api('/api/update', { method: 'POST' }); bg.remove();
+      if (r.nothing) { toast(t('Já está na versão mais nova.')); return; }
+      const b = $('#boot'); b.hidden = false; b.classList.remove('out'); bootSky(); $('#boot .prog').hidden = false; $('#boot-setup').hidden = true;
+      $('#boot-l').textContent = t('Atualizando para a versão {0}…', u.latest); $('#boot-e').textContent = ''; $('#boot-steps').innerHTML = ''; $('#boot-bar').style.width = '60%';
+      for (let i = 0; i < 120; i++) { await new Promise(res => setTimeout(res, 1000)); try { const v = await api('/api/version'); if (v.version === r.version) { location.reload(); return; } } catch {} }
+      toast(t('O servidor não voltou; abra o Oniria de novo.'), 8000);
+    } catch (e) { go.disabled = false; go.textContent = t('Atualizar agora'); toast(t('Não deu para atualizar: ') + e.message, 8000); }
+  };
+  row.append(later, go); m.append(row);
+}
+
+status(); route(); bootScreen(true); setTimeout(checkUpdate, 2500);

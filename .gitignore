@@ -5,3 +5,4 @@ bin/
 notas/
 __pycache__/
 *.pyc
+.update-backup/

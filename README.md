@@ -48,6 +48,7 @@ Then click **Start**. The next times, `python iniciar.py` opens straight into th
 
 ## Tips
 
+- **Updates:** when a new version is out, a glowing **✨ Version x.y** button appears at the top. Click it to see what changed and update in one click; Oniria restarts by itself. Your bots, chats and models are never touched.
 - **Already have a model?** Any chat model in `.gguf` format works (search Hugging Face for "GGUF"). On the first screen use **+ I already have a .gguf file**, or later the model button at the top → **Choose a .gguf file…**. The file picker starts in your Downloads folder. If the file is outside the app's `models` folder, Oniria warns you and offers to move it there, so cleaning up Downloads won't break anything.
 - **Switching models:** click the model name at the top. A loading screen shows progress while the new model loads.
 - **Closing:** use the ⏻ button at the top, or press Ctrl+C in the terminal where you ran `iniciar.py`. Both shut down the model and free your graphics card. Just closing the browser tab leaves the model running in the background.
@@ -70,6 +71,8 @@ Then click **Start**. The next times, `python iniciar.py` opens straight into th
 **O que é:** um app para conversar com personagens de IA no seu próprio computador: privado, sem censura e com memória longa.
 
 **Como usar:** instale o [Python 3.9+](https://www.python.org/downloads/), baixe o projeto e rode `python iniciar.py`. Na primeira vez, o app baixa o motor e um modelo do tamanho da sua placa de vídeo; depois é só escolher um personagem e conversar.
+
+**Atualizações:** quando sai uma versão nova, aparece o botão **✨ Versão x.y** no topo; um clique atualiza sem mexer nos seus bots, conversas e modelos.
 
 **Destaques:** criador de personagens com inspiração por IA (✨), segredos e afinidade, rostos gerados, cartões do chub.ai e do SillyTavern, interface em português e inglês, e o bot responde na língua em que você escrever.
 

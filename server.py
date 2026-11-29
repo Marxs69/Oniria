@@ -15,7 +15,7 @@ MIME = {'.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=ut
 
 
 # ---------- modelo, memória e imagens: o motor (engine.py) liga e desliga os processos ----------
-import engine
+import engine, updater
 LOAD = engine.LOAD
 
 
@@ -377,6 +377,8 @@ ERR_EN = [('conversa não existe', 'chat not found'), ('não encontrado', 'not f
           ('Bot não existe', 'Bot not found'), ('escolha antes a pasta do ComfyUI', 'choose the ComfyUI folder first'), ('essa pasta não tem o main.py do ComfyUI', "this folder doesn't have ComfyUI's main.py"),
           ('id inválido', 'invalid id'), ('O bot precisa de nome', 'The bot needs a name'), ('o ComfyUI só enxerga imagens na pasta models/checkpoints dele: escolha "Mover"', 'ComfyUI only sees images in its models/checkpoints folder: choose "Move"'),
           ('o modelo precisa ser um arquivo .gguf', 'the model must be a .gguf file'), ('tipo inválido', 'invalid type'), ('campo inválido', 'invalid field'),
+          ('a pasta tem mudanças locais no código (pasta de desenvolvimento?); atualize com git', 'the folder has local code changes (development copy?); update with git'),
+          ('git pull falhou: ', 'git pull failed: '), ('o pacote baixado não parece ser o Oniria', "the downloaded package doesn't look like Oniria"),
           ('o Stable Diffusion WebUI não respondeu em', 'Stable Diffusion WebUI did not answer at'), ('(abra-o com --api)', '(start it with --api)'),
           ('nenhum programa de imagens configurado (menu do modelo → Imagens); dá para enviar uma imagem pronta', 'no image program set up (model menu → Images); you can upload a ready-made image instead')]
 
@@ -427,6 +429,10 @@ class H(BaseHTTPRequestHandler):
             if p.startswith('/img/'):
                 name = os.path.basename(p[5:]); return self.send_file(os.path.join(store.D, 'images', name))
             if p == '/api/loading': return self.send_json(loading_info())
+            if p == '/api/version': return self.send_json({'version': updater.current()})
+            if p == '/api/update':
+                try: return self.send_json(updater.check())
+                except Exception as e: return self.send_json({'current': updater.current(), 'newer': False, 'offline': str(e)})
             if p == '/api/setup': return self.send_json(setup_info())
             if p == '/api/models': return self.send_json({'models': model_list(), 'dir': engine.models_dir(), 'comfy_dir': store.config().get('comfy_dir', ''),
                                                           'img_backend': store.config().get('img_backend', ''), 'sd_url': store.config().get('sd_url', ''),
@@ -499,6 +505,13 @@ class H(BaseHTTPRequestHandler):
                 else: engine.download_model(d['id'])
                 return self.send_json({'ok': True})
             if p == '/api/start': threading.Thread(target=engine.boot, daemon=True).start(); return self.send_json({'ok': True})
+            if p == '/api/update':                               # aplica a atualização e reinicia o servidor (mesmo processo)
+                res = updater.apply()
+                if res.get('nothing'): return self.send_json(res)
+                engine.stop_all(); self.send_json(res)
+                def _restart():
+                    time.sleep(0.5); os.execv(sys.executable, [sys.executable, os.path.join(R, 'server.py')])
+                threading.Thread(target=_restart, daemon=True).start(); return
             if p == '/api/shutdown':                               # botão ⏻: desliga modelo, memória e o próprio servidor
                 engine.stop_all(); self.send_json({'ok': True})   # desliga antes de responder: quem chamou pode fechar em seguida
                 threading.Timer(0.3, lambda: os._exit(0)).start(); return
