@@ -67,9 +67,11 @@ Then click **Start**. The next times, `python iniciar.py` opens straight into th
 
 ## Resumo em português
 
-O **Oniria** é um chat de personagens com IA que roda inteiro no seu computador: sem filtros (modelos *abliterated*), com memória longa (resumo automático, fatos fixos, busca nas conversas antigas e lorebook) e um criador de bots completo, com monólogo interior, segredos por nível de acesso e afinidade. Já vem com quatro personagens (Marie, Sora, Vex e Elowen), cada uma mostrando recursos diferentes. Importa e exporta cartões do chub.ai e do SillyTavern. A interface tem **português e inglês** (botão PT/EN no topo), e o bot responde na língua em que você escrever: testado em português, inglês, espanhol, francês, alemão, italiano, russo, japonês, coreano e chinês.
+**O que é:** um app para conversar com personagens de IA no seu próprio computador: privado, sem censura e com memória longa.
 
-**Como usar:** instale o [Python 3.9+](https://www.python.org/downloads/) (no Windows marque *Add Python to PATH*), baixe o projeto (`git clone` ou o ZIP do botão verde *Code*) e rode `python iniciar.py`. O navegador abre sozinho e a tela **Antes de conversar** baixa o motor e um modelo do tamanho da sua placa de vídeo. Para desligar, use o botão ⏻ ou Ctrl+C no terminal. Já tem um `.gguf`? Use **+ Já tenho um arquivo .gguf**. Rostos dos bots: ComfyUI, Stable Diffusion WebUI ou enviar uma imagem, no menu do modelo → *Imagens*.
+**Como usar:** instale o [Python 3.9+](https://www.python.org/downloads/), baixe o projeto e rode `python iniciar.py`. Na primeira vez, o app baixa o motor e um modelo do tamanho da sua placa de vídeo; depois é só escolher um personagem e conversar.
+
+**Destaques:** criador de personagens com inspiração por IA (✨), segredos e afinidade, rostos gerados, cartões do chub.ai e do SillyTavern, interface em português e inglês, e o bot responde na língua em que você escrever.
 
 ## License
 MIT. Models have their own licenses; check each model's page.

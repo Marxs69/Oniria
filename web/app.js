@@ -300,16 +300,38 @@ async function act(kind, body) {
 function sec(title, open) { const d = el('details', 'sec'); d.open = !!open; d.append(el('summary', '', title)); const body = el('div'); d.append(body); return [d, body]; }
 /* rosto do "Você": enviar imagem ou gerar (mesmo gerador dos bots) */
 function faceEditor(obj, onChange) {
-  const w = el('div', 'faceed'), f = el('div', 'face sm'); face(f, { image: obj.image, name: obj.name || 'V' });
+  const w = el('div', 'faceed'), col = el('div', 'faceed-l'), f = el('div', 'face sm'); face(f, { image: obj.image, name: obj.name || 'V' });
   const fi = el('input'); fi.type = 'file'; fi.accept = 'image/*'; fi.hidden = true;
-  const up = el('button', 'btn ghost sm', t('Enviar imagem')); up.type = 'button'; up.onclick = () => fi.click();
-  fi.onchange = async () => { const fl = fi.files[0]; if (!fl) return; const r = await fetch('/api/upload', { method: 'POST', body: await fl.arrayBuffer() }).then(r => r.json()); obj.image = r.image; face(f, obj); onChange(r.image); };
-  const gp = el('input'); gp.placeholder = t('Tags da imagem (ex.: 1boy, short black hair, hoodie)'); gp.value = obj.img_prompt || '';
-  const gen = el('button', 'btn sm', t('Gerar rosto')); gen.type = 'button';
-  gen.onclick = async () => { gen.disabled = true; gen.textContent = t('Gerando…'); try { const r = await api('/api/portrait', { method: 'POST', body: { style: obj.img_style || 'anime', prompt: gp.value || obj.about || '' } }); obj.image = r.image; obj.img_prompt = gp.value; face(f, obj); onChange(r.image); } catch (e) { toast(t('Não deu para gerar: ') + e.message, 6000); } gen.disabled = false; gen.textContent = t('Gerar rosto'); };
-  const rm = el('button', 'btn ghost sm', '×'); rm.type = 'button'; rm.title = t('Tirar imagem'); rm.onclick = () => { obj.image = ''; face(f, obj); onChange(''); };
-  const btns = el('div', 'row'); btns.append(up, gen, rm);
-  w.append(f, el('div', 'faceed-r'), fi); w.lastChild.previousSibling.append(btns, gp); return w;
+  const set = img => { obj.image = img; face(f, obj); onChange(img); };
+  const up = el('button', 'btn ghost sm', t('Enviar')); up.type = 'button'; up.title = t('Enviar imagem'); up.onclick = () => fi.click();
+  fi.onchange = async () => { const fl = fi.files[0]; if (!fl) return; const r = await fetch('/api/upload', { method: 'POST', body: await fl.arrayBuffer() }).then(r => r.json()); set(r.image); };
+  const gen = el('button', 'btn sm', t('✨ Gerar')); gen.type = 'button'; gen.onclick = () => genStudio(obj, set);
+  const rm = el('button', 'btn ghost sm', '×'); rm.type = 'button'; rm.title = t('Tirar imagem'); rm.onclick = () => set('');
+  const row = el('div', 'row'); row.append(up, rm); col.append(f, row, gen, fi); w.append(col); return w;
+}
+/* tela de geração de rosto: card à esquerda, prompt no centro, Gerar embaixo à direita */
+function genStudio(obj, onUse) {
+  const bg = el('div', 'modal-bg'), m = el('div', 'modal studio'); bg.append(m); document.body.append(bg); bg.onclick = e => { if (e.target === bg) bg.remove(); };
+  const left = el('div', 'st-card'), pic = el('div', 'face'); face(pic, { image: obj.image, name: obj.name || 'V' });
+  left.append(pic, el('b', '', obj.name || t('Você')), el('span', 'dim', obj.gender || ''));
+  const mid = el('div', 'st-main');
+  const sty = el('select'); ['anime', 'semi-realista', 'pintura', 'aquarela', 'sombrio', 'cyberpunk'].forEach(v => sty.append(new Option(t(v), v))); sty.value = obj.img_style || 'anime';
+  const pr = el('textarea'); pr.rows = 6; pr.value = obj.img_prompt || ''; pr.placeholder = t('Tags da imagem (ex.: 1boy, short black hair, hoodie)');
+  const hint = el('div', 'dim', t('Descreva em tags em inglês: corpo, cabelo, olhos, roupa, cenário. Vazio = usa o "Sobre você".'));
+  const row = el('div', 'row st-act'), no = el('button', 'btn ghost', t('Fechar')), use = el('button', 'btn ghost', t('Usar esta')), go = el('button', 'btn', t('✨ Gerar'));
+  let got = ''; use.disabled = true;
+  go.onclick = async () => { go.disabled = true; go.textContent = t('Gerando…'); try { const r = await api('/api/portrait', { method: 'POST', body: { style: sty.value, prompt: pr.value || obj.about || '' } }); got = r.image; face(pic, { image: got }); use.disabled = false; } catch (e) { toast(t('Não deu para gerar: ') + e.message, 6000); } go.disabled = false; go.textContent = t('✨ Gerar de novo'); };
+  use.onclick = () => { obj.img_style = sty.value; obj.img_prompt = pr.value; onUse(got); bg.remove(); };
+  no.onclick = () => bg.remove();
+  row.append(el('span', 'grow'), no, use, go);
+  mid.append(el('h2', '', t('Gerar rosto')), field(t('Estilo da imagem'), sty), field(t('Prompt da imagem'), pr), hint, row);
+  m.append(left, mid);
+}
+/* botão do "Você": a foto atual ou a inicial (Você → V, You → Y, senão a inicial do nome) */
+async function userBtn() {
+  const b = $('#ubtn'); if (!b) return; let u = {}; try { u = await api('/api/user'); } catch {}
+  b.innerHTML = ''; b.style.backgroundImage = u.image ? `url("${imgUrl(u.image)}")` : '';
+  if (!u.image) { const n = (u.name || '').trim(); b.textContent = (!n || n === 'Você') ? t('Você').slice(0, 1) : n.slice(0, 1).toUpperCase(); }
 }
 /* 👤 "Você" padrão: nome, gênero, idade, sobre e rosto com que as conversas novas começam */
 async function userModal() {
@@ -321,7 +343,7 @@ async function userModal() {
   const r3 = el('div', 'three'); r3.append(field(t('Nome'), nm), field(t('Idade'), ag), field(t('Gênero'), g.node)); m.append(r3, field(t('Sobre você'), ab));
   const row = el('div', 'row'), no = el('button', 'btn ghost', t('Cancelar')), ok = el('button', 'btn', t('Salvar'));
   no.onclick = () => bg.remove();
-  ok.onclick = async () => { await api('/api/user', { method: 'POST', body: { name: nm.value, age: ag.value, gender: g.value, about: ab.value, image: u.image || '', img_prompt: u.img_prompt || '' } }); bg.remove(); toast(t('Salvo')); };
+  ok.onclick = async () => { await api('/api/user', { method: 'POST', body: { name: nm.value, age: ag.value, gender: g.value, about: ab.value, image: u.image || '', img_prompt: u.img_prompt || '', img_style: u.img_style || 'anime' } }); bg.remove(); toast(t('Salvo')); userBtn(); };
   row.append(no, ok); m.append(row);
 }
 /* gênero: lista masculino / feminino / outro (outro abre um campo para especificar) */
@@ -536,11 +558,17 @@ function setupPanel(su) {
   const go = el('button', 'btn', t('Começar')); go.disabled = !(su.llama && su.model); go.onclick = async () => { await api('/api/start', { method: 'POST' }); box.dataset.sig = ''; }; box.append(go);
 }
 function fmtEta(s) { return s <= 1 ? t('quase lá') : s < 60 ? t('faltam ~{0} s', s) : t('faltam ~{0} min', Math.ceil(s / 60)); }
+function bootSky() {                                           // estrelinhas que pulsam ao fundo do loading
+  const sky = $('#boot .sky'); if (!sky || sky.dataset.done) return; sky.dataset.done = 1;
+  for (let i = 0; i < 26; i++) { const s = el('span', 'pstar'); s.innerHTML = STAR_SVG; const z = 6 + Math.random() * 14;
+    Object.assign(s.style, { left: (Math.random() * 100).toFixed(1) + '%', top: (Math.random() * 100).toFixed(1) + '%', width: z + 'px', height: z + 'px', animationDelay: (Math.random() * 4).toFixed(2) + 's', animationDuration: (2.4 + Math.random() * 2.6).toFixed(2) + 's' });
+    sky.append(s); }
+}
 async function bootScreen(first) {
   const b = $('#boot');
   let info; try { info = await api('/api/loading'); } catch { info = null; }
   if (first && info && info.ready) return;                        // já carregado: entra direto
-  b.hidden = false; b.classList.remove('out');
+  b.hidden = false; b.classList.remove('out'); bootSky();
   clearTimeout(sparkT); clearInterval(sparkI); sparkT = setTimeout(() => { sparks(); sparkI = setInterval(sparks, 2600); }, 900);   // no fim de cada giro
   clearInterval(bootT); let shown = 0;
   const tick = async () => {
@@ -570,7 +598,7 @@ async function bootScreen(first) {
 (() => {   // textos fixos da página e botão de idioma
   document.documentElement.lang = LANG === 'en' ? 'en' : 'pt-BR';
   if (new URLSearchParams(location.search).get('app') === '1') document.body.classList.add('app');   // dentro da janela própria: fundo translúcido
-  { const ub = el('button', 'btn ghost ubtn', '👤'); ub.title = t('Você (padrão das conversas novas)'); ub.onclick = userModal; $('#search').after(ub); }
+  { const ub = el('button', 'ubtn'); ub.id = 'ubtn'; ub.title = t('Você (padrão das conversas novas)'); ub.onclick = userModal; $('#search').after(ub); userBtn(); }
   $('#search').placeholder = t('Buscar bots…'); $('#b-import').textContent = t('Importar'); $('#b-new').textContent = t('+ Criar bot'); $('#b-off').title = t('Desligar tudo (libera a placa)');
   $('#boot-l').textContent = t('Preparando…');
   const lb = el('button', 'btn ghost lang', LANG === 'en' ? 'PT' : 'EN'); lb.title = LANG === 'en' ? 'Mudar para português' : 'Switch to English';

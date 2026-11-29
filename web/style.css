@@ -278,3 +278,27 @@ body.app #boot { background: radial-gradient(ellipse at 50% 38%, rgba(37,27,61,.
 .explore .sep { height: 1px; margin: 4px 0 14px; background: linear-gradient(90deg, transparent, rgba(184,132,255,.45) 15%, rgba(184,132,255,.45) 85%, transparent); }
 .explore .chips { margin: 0 0 12px; }
 .explore .chips:empty, .explore .chips:empty + .sep { display: none; }
+
+/* listas (select) desenhadas pelo app: sem a cor de destaque do tema do sistema (WebKitGTK pintava de amarelo) */
+select { appearance: none; -webkit-appearance: none; background-color: var(--bg3); color: var(--text); padding-right: 30px;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8'%3E%3Cpath d='M1 1l5 5 5-5' fill='none' stroke='%239a93ad' stroke-width='1.6'/%3E%3C/svg%3E");
+  background-repeat: no-repeat; background-position: right 10px center; }
+select option { background: #211d2c; color: var(--text); }
+/* tela de loading: opaca (sem os personagens aparecendo atrás) e estrelas que pulsam */
+body.app #boot, #boot { background: radial-gradient(ellipse at 50% 38%, #251b3d 0%, #120f1b 55%, #0a0910 100%); }
+#boot .pstar { position: absolute; display: block; animation: pstar 3.5s ease-in-out infinite; opacity: 0; }
+#boot .pstar svg { width: 100%; height: 100%; display: block; } #boot .pstar path { fill: #e4d4ff; }
+@keyframes pstar { 0%, 100% { opacity: 0; transform: scale(.4) rotate(0deg); } 50% { opacity: .85; transform: scale(1) rotate(45deg); filter: drop-shadow(0 0 6px rgba(214,190,255,.9)); } }
+/* botão do "Você" no topo */
+.ubtn { width: 36px; height: 36px; flex: none; border-radius: 50%; border: 1px solid var(--line); background: var(--bg3) center/cover no-repeat; color: var(--text); font-weight: 700; cursor: pointer; padding: 0; }
+.ubtn:hover { border-color: var(--acc); }
+/* editor de rosto: círculo, Enviar embaixo, Gerar abre a tela grande */
+.faceed { display: flex; gap: 14px; align-items: flex-start; }
+.faceed-l { display: flex; flex-direction: column; align-items: center; gap: 6px; }
+.faceed-l .row { gap: 4px; } .faceed-l .row > * { flex: none; }
+.modal.studio { max-width: 860px; display: grid; grid-template-columns: 240px 1fr; gap: 22px; }
+.st-card { display: flex; flex-direction: column; gap: 6px; align-items: center; text-align: center; }
+.st-card .face { width: 100%; aspect-ratio: 7 / 9; border-radius: var(--radius); background: var(--bg3) center/cover; display: grid; place-items: center; font-size: 64px; color: var(--dim); }
+.st-main { display: flex; flex-direction: column; gap: 10px; } .st-main h2 { margin: 0; }
+.st-act { margin-top: auto; } .st-act > * { flex: none; }
+@media (max-width: 700px) { .modal.studio { grid-template-columns: 1fr; } }
