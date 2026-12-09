@@ -1,5 +1,5 @@
 """Oniria — dados em JSON dentro de data/ (bots, conversas, você, ajustes)."""
-import json, os, re, time, uuid, threading
+import unicodedata, json, os, re, time, uuid, threading
 
 R = os.path.dirname(os.path.abspath(__file__))
 D = os.path.join(R, 'data')
@@ -26,7 +26,8 @@ DEF_CONFIG = {
     'rag_top_k': 4, 'rag_threshold': 0.35, 'rag_protect': 8,
     'lang': '',                              # idioma da interface (en, pt, es, fr, de, ru, ja, ko, zh); vazio = inglês. Fora do português, as instruções ao modelo vão em inglês
     'examples_done': False,                  # bots de exemplo já importados (uma vez só)
-    'default_group_done': False,             # grupo padrão (Vex e Marie) já criado (uma vez só)
+    'default_group_done': False,             # 1.3.0: grupo da Vex e da Marie já criado (hoje vale 'default_groups')
+    'default_groups': [],                    # grupos padrão já criados (nomes dos grupo*.json), cada um uma vez só
     'load_secs': 22.0,                       # quanto o modelo leva para carregar (média das últimas vezes; a tela de loading usa)
 }
 DEF_USER = {'name': 'Você', 'gender': '', 'age': '', 'appearance': '', 'about': '', 'image': '', 'img_style': 'anime', 'img_prompt': ''}   # "Você" padrão das conversas novas
@@ -117,6 +118,7 @@ def blank_bot():
             'vars': [],                             # variáveis de jogo: [{key, label, default, min, max}]
             'cast': [],                             # outros personagens da cena: [{name, desc}] (afinidade por personagem)
             'members': [],                          # grupo: personagens dentro do cartão (MEMBER_FIELDS); vazio = personagem comum
+            'fav': False, 'folders': [],            # favorito e pastas (ids de folders.json; um card pode estar em várias; vazio = no início)
             'created': 0, 'updated': 0}
 
 
@@ -162,6 +164,7 @@ def clean_bot(b):
     out['lore'] = lore[:150]
     out['facts'] = [str(x)[:500] for x in (out['facts'] or []) if str(x).strip()][:40]
     out['assets'] = _assets(out['assets'])
+    out['fav'] = bool(out['fav']); out['folders'] = _fids(out['folders'] if out['folders'] else ([b['folder']] if b.get('folder') else []))
     out['members'] = [clean_member(m) for m in (out['members'] or []) if isinstance(m, dict) and str(m.get('name', '')).strip()][:8]
     mids = set()
     for m in out['members']:                                       # mids únicos (uma cópia do mesmo membro ganha outro)
@@ -202,11 +205,123 @@ def save_bot(data, bid=None):
         if not str(b['name']).strip():
             raise ValueError('O personagem precisa de nome')
         old = bot(bid) if bid else None
+        if old and 'fav' not in data: b['fav'] = bool(old.get('fav'))   # o criador não manda: ficam como estavam
+        if old and 'folders' not in data: b['folders'] = _fids(old.get('folders') or ([old['folder']] if old.get('folder') else []))
+        group_tags(b)
+        if not old and not b['folders']: b['folders'] = folder_for(b)  # personagem novo: entra nas pastas que têm uma das tags dele
         b['id'] = old['id'] if old else new_id('b')
         b['created'] = old['created'] if old else time.time()
         b['updated'] = time.time()
         _write(_p('bots', b['id'] + '.json'), b)
         return b
+
+
+MULTI = ('multipersonagem', 'multi-character')
+
+
+def group_tags(b):
+    """grupo sempre tem a tag multipersonagem (e a categoria, se não tiver outra). True se mudou"""
+    if not b.get('members'): return False
+    pt = lang() == 'pt'; ch = False; tags = list(b.get('tags') or [])
+    if not any(_key(t) in MULTI for t in tags):
+        tag = MULTI[0] if pt else MULTI[1]; tags = tags + [tag] if len(tags) < 20 else tags[:19] + [tag]; ch = True
+    b['tags'] = tags
+    if not str(b.get('category') or '').strip(): b['category'] = 'Multipersonagem' if pt else 'Multi-character'; ch = True
+    return ch
+
+
+def migrate_132():
+    """dados de antes da 1.3.2 (sem mexer na data de atualização): grupos ganham a tag multipersonagem,
+    a pasta única (folder) vira lista (folders) e as pastas perdem a opção de herdar tags, que saiu"""
+    with _lock:
+        for b in bots():
+            ch = group_tags(b)
+            if 'folder' in b or 'folders' not in b: b['folders'] = _folders_of(b); b.pop('folder', None); ch = True
+            if ch: _write(_p('bots', b['id'] + '.json'), b)
+        fs = folders()
+        if any('inherit' in f for f in fs):
+            for f in fs: f.pop('inherit', None)
+            _write(_p('folders.json'), fs)
+
+
+def _fids(x):
+    return list(dict.fromkeys(re.sub(r'[^a-z0-9]', '', str(i).lower())[:20] for i in (x or []) if str(i).strip()))[:50]
+
+
+def _folders_of(b):
+    return _fids(b.get('folders') or ([b['folder']] if b.get('folder') else []))
+
+
+def set_meta(bid, patch):
+    """favorito e pastas (add / remove: id de uma pasta), sem mexer no resto (nem na data de atualização)"""
+    with _lock:
+        b = bot(bid)
+        if not b: raise ValueError('Personagem não existe')
+        b['fav'] = bool(patch['fav']) if 'fav' in patch else bool(b.get('fav'))
+        fs = _folders_of(b); b.pop('folder', None)
+        if patch.get('add'):
+            f = str(patch['add'])
+            if not any(x['id'] == f for x in folders()): raise ValueError('pasta não existe')
+            if f not in fs: fs.append(f)
+        if patch.get('remove'): fs = [x for x in fs if x != str(patch['remove'])]
+        b['folders'] = fs
+        _write(_p('bots', b['id'] + '.json'), b); return b
+
+
+# ---------- pastas: nome, cor e tags (personagem novo com uma das tags entra sozinho) ----------
+def _key(s):
+    s = ''.join(ch for ch in unicodedata.normalize('NFD', str(s or '').lower()) if unicodedata.category(ch) != 'Mn')
+    return re.sub(r'\s+', ' ', re.sub(r'\((a|o|as|os|ona)\)', '', s)).strip()
+
+
+def _keys(s):
+    """como tagKeys da tela: cada parte de "elfo / elfa" sem a/o no fim, para "elfa", "elfo" e "elfo / elfa" serem a mesma tag"""
+    return {re.sub(r'[ao]$', '', k.strip()) for k in _key(s).split('/') if k.strip()}
+
+
+def folders():
+    return _read(_p('folders.json'), []) or []
+
+
+def _bkeys(b):
+    return set().union(*(_keys(x) for x in (b.get('tags') or []) + [b.get('category') or '']))
+
+
+def folder_for(b):
+    """pastas de um personagem novo: todas as que têm uma das tags dele (ou a categoria)"""
+    keys = _bkeys(b)
+    return [f['id'] for f in folders() if keys & set().union(*(_keys(t) for t in f.get('tags') or []))] if keys else []
+
+
+def save_folder(d):
+    with _lock:
+        fs = folders(); fid = str(d.get('id') or '')
+        f = next((x for x in fs if x['id'] == fid), None)
+        name = str(d.get('name') or '').strip()[:60]
+        if not name: raise ValueError('A pasta precisa de nome')
+        if not [x for x in (d.get('tags') or []) if str(x).strip()]: raise ValueError('A pasta precisa de pelo menos uma tag')
+        color = str(d.get('color') or '#7f5bd6')
+        if not re.fullmatch(r'#[0-9a-fA-F]{6}', color): color = '#7f5bd6'
+        tags = [str(x).strip().lower()[:30] for x in (d.get('tags') or []) if str(x).strip()][:20]
+        if f: f.update(name=name, color=color, tags=tags); f.pop('inherit', None)
+        else: f = {'id': new_id('f'), 'name': name, 'color': color, 'tags': tags}; fs.append(f)
+        _write(_p('folders.json'), fs)
+        add = set(_fids(d.get('bots')))                                # pasta criada a partir de cards
+        eff = set().union(*(_keys(t) for t in tags))                                # e todo personagem com uma das tags da pasta (pode estar em outras também)
+        for b in bots():
+            if b['id'] in add or _bkeys(b) & eff:
+                fl = _folders_of(b)
+                if f['id'] not in fl: b['folders'] = fl + [f['id']]; b.pop('folder', None); _write(_p('bots', b['id'] + '.json'), b)
+        return f
+
+
+def delete_folder(fid):
+    fid = safe_id(fid)
+    with _lock:
+        fs = folders(); _write(_p('folders.json'), [x for x in fs if x['id'] != fid])
+        for b in bots():
+            fl = _folders_of(b)
+            if fid in fl or 'folder' in b: b['folders'] = [x for x in fl if x != fid]; b.pop('folder', None); _write(_p('bots', b['id'] + '.json'), b)
 
 
 def delete_bot(bid):

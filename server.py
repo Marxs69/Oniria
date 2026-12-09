@@ -11,7 +11,7 @@ R = store.R
 WEB = os.path.join(R, 'web')
 PORT = int(os.environ.get('ONIRIA_PORT', '8095'))
 MIME = {'.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
-        '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.svg': 'image/svg+xml', '.json': 'application/json'}
+        '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.gif': 'image/gif', '.svg': 'image/svg+xml', '.json': 'application/json'}
 
 
 # ---------- modelo, memória e imagens: o motor (engine.py) liga e desliga os processos ----------
@@ -817,7 +817,7 @@ def import_examples(lang):
     store.set_config({'examples_done': True})
     ex = os.path.join(R, 'exemplos', 'pt' if (lang or store.lang()) == 'pt' else 'en')
     for f in sorted(os.listdir(ex)) if os.path.isdir(ex) else []:
-        if f == 'grupo.json': continue
+        if f.startswith('grupo'): continue                 # grupos e imagens deles: default_group
         try:
             raw = open(os.path.join(ex, f), 'rb').read()
             if f.endswith('.png'):
@@ -829,23 +829,29 @@ def import_examples(lang):
 
 
 def default_group(lang=None):
-    """grupo padrão (exemplos/<língua>/grupo.json): cópias de personagens padrão, cada um com o papel que tem no grupo.
-    Uma vez só; quem já tinha os exemplos ganha o grupo na próxima abertura"""
-    if store.config().get('default_group_done'): return
-    store.set_config({'default_group_done': True})
+    """grupos padrão (exemplos/<língua>/grupo*.json): cópias de personagens padrão, cada um com o papel que tem no grupo,
+    e a imagem do grupo. Cada grupo uma vez só (config 'default_groups'); quem já tinha os exemplos ganha os novos na abertura"""
+    cfg = store.config(); done = list(cfg.get('default_groups') or [])
+    if cfg.get('default_group_done') and 'grupo.json' not in done: done.append('grupo.json')   # 1.3.0: só havia o grupo da Vex e da Marie
     ex = os.path.join(R, 'exemplos', 'pt' if (lang or store.lang()) == 'pt' else 'en')
-    try:
-        g = json.load(open(os.path.join(ex, 'grupo.json'), encoding='utf-8')); mem = []
-        for f in g['files']:
-            raw = open(os.path.join(ex, f), 'rb').read()
-            m = from_png_card(png_text_chunks(raw)); m['image'] = save_image(raw, '.png')
-            m.update(g['members'].get(m['name']) or {}); mem.append(dict(m, mid=''))
-        store.save_bot(dict(g['group'], members=mem, image=mem[0]['image']))
-    except Exception as e: print('grupo padrão:', e, file=sys.stderr)
+    for gf in sorted(f for f in os.listdir(ex) if f.startswith('grupo') and f.endswith('.json')) if os.path.isdir(ex) else []:
+        if gf in done: continue
+        done.append(gf); store.set_config({'default_groups': done})
+        try:
+            g = json.load(open(os.path.join(ex, gf), encoding='utf-8')); mem = []
+            for f in g['files']:
+                raw = open(os.path.join(ex, f), 'rb').read()
+                m = from_png_card(png_text_chunks(raw)); m['image'] = save_image(raw, '.png')
+                m.update(g['members'].get(m['name']) or {}); mem.append(dict(m, mid=''))
+            img = mem[0]['image']
+            if g.get('image'):
+                img = save_image(open(os.path.join(ex, g['image']), 'rb').read(), os.path.splitext(g['image'])[1].lower())
+            store.save_bot(dict(g['group'], members=mem, image=img))
+        except Exception as e: print('grupo padrão', gf, e, file=sys.stderr)
 
 
 # ---------- mensagens de erro em inglês (a interface traduz o resto) ----------
-ERR_EN = [('conversa não existe', 'chat not found'), ('não encontrado', 'not found'), ('não existe', 'does not exist'), ('o personagem precisa de um rosto PNG', 'the character needs a PNG portrait'),
+ERR_EN = [('A pasta precisa de nome', 'The folder needs a name'), ('A pasta precisa de pelo menos uma tag', 'The folder needs at least one tag'), ('pasta não existe', 'folder not found'), ('conversa não existe', 'chat not found'), ('não encontrado', 'not found'), ('não existe', 'does not exist'), ('o personagem precisa de um rosto PNG', 'the character needs a PNG portrait'),
           ('o modelo demorou demais para carregar', 'the model took too long to load'), ('O modelo está desligado', 'The model is off'), ('serviço desligado: ', 'service is off: '),
           ('o modelo fechou ao carregar (veja logs/llm.log; pouca memória de vídeo? tente um modelo menor)', 'the model crashed while loading (see logs/llm.log; not enough VRAM? try a smaller model)'),
           ('ComfyUI não configurado (menu do modelo → Imagens)', 'ComfyUI is not set up (model menu → Images)'), ('falta o llama.cpp (configure ou baixe na tela inicial)', 'llama.cpp is missing (set it up or download it on the start screen)'),
@@ -946,6 +952,7 @@ class H(BaseHTTPRequestHandler):
             if p == '/api/config': return self.send_json(store.config())
             if p == '/api/user': return self.send_json(store.user())
             if p == '/api/bots': import_examples(q.get('lang', [''])[0]); return self.send_json(store.bots())
+            if p == '/api/folders': return self.send_json(store.folders())
             if p.startswith('/api/bots/') and p.endswith('/card.json'):
                 b = store.bot(p.split('/')[3])
                 if not b: return self.send_json({'error': 'não existe'}, 404)
@@ -975,6 +982,7 @@ class H(BaseHTTPRequestHandler):
         try:
             if p.startswith('/api/bots/'): store.delete_bot(p.split('/')[3]); return self.send_json({'ok': True})
             if p.startswith('/api/chats/'): store.delete_chat(p.split('/')[3]); return self.send_json({'ok': True})
+            if p.startswith('/api/folders/'): store.delete_folder(p.split('/')[3]); return self.send_json({'ok': True})
         except ValueError as e:
             return self.send_json({'error': str(e)}, 400)
         return self.send_json({'error': 'não encontrado'}, 404)
@@ -1025,6 +1033,9 @@ class H(BaseHTTPRequestHandler):
             if p == '/api/bots': return self.send_json(store.save_bot(self.jbody()))
             if re.fullmatch(r'/api/bots/[a-z0-9_-]+', p): return self.send_json(store.save_bot(self.jbody(), p.split('/')[3]))
             if p == '/api/groups': return self.send_json(group_from(self.jbody().get('bots') or []))
+            if p == '/api/folders': return self.send_json(store.save_folder(self.jbody()))
+            m = re.fullmatch(r'/api/bots/([a-z0-9_-]+)/meta', p)
+            if m: return self.send_json(store.set_meta(m.group(1), self.jbody()))
             m = re.fullmatch(r'/api/bots/([a-z0-9_-]+)/members/([a-z0-9]+)/copy', p)
             if m:
                 g = store.bot(m.group(1))
@@ -1071,7 +1082,7 @@ class H(BaseHTTPRequestHandler):
                     store.save_chat(ch); ids.append(ch['id'])
                 return self.send_json({'bot': bid, 'chats': ids})
             if p == '/api/upload':
-                raw = self.body(); ext = '.png' if raw[:4] == b'\x89PNG' else '.webp' if raw[8:12] == b'WEBP' else '.jpg'
+                raw = self.body(); ext = '.png' if raw[:4] == b'\x89PNG' else '.webp' if raw[8:12] == b'WEBP' else '.gif' if raw[:4] == b'GIF8' else '.jpg'
                 return self.send_json({'image': save_image(raw, ext)})
             if p == '/api/expressions':
                 d = self.jbody(); return self.send_json({'assets': expression_set(d.get('style', 'anime'), d.get('prompt', ''))})
@@ -1202,7 +1213,9 @@ if __name__ == '__main__':
         n = store.migrate_loose_groups()
         if n: print(f'{n} grupo(s) antigo(s) virou(viraram) cartão de grupo')
     except Exception as e: print('migração de grupos:', e, file=sys.stderr)
-    if store.config().get('examples_done'): default_group()      # quem já tinha os exemplos (os novos ganham junto com eles)
+    try: store.migrate_132()
+    except Exception as e: print('conversão 1.3.2:', e, file=sys.stderr)
+    if store.config().get('examples_done'): default_group()      # quem já tinha os exemplos ganha os grupos novos (os novos usuários, junto com os exemplos)
     import signal as _sig, atexit
     atexit.register(engine.stop_all)
     def _bye(*_): engine.stop_all(); os._exit(0)

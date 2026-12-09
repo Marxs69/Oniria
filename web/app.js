@@ -31,7 +31,7 @@ const MODS = [['monologue', t('Monólogo interior'), t('pensamentos escondidos a
   ['choices', t('Escolhas clicáveis'), t('opções numeradas no fim viram botões')], ['dice', t('Dados'), t('rolagens reais com /d20, /2d6+3 ou o botão 🎲')]];
 const STAGES = [[-100, 'hostil'], [-40, 'distante'], [-10, 'neutro'], [20, 'próximo'], [50, 'íntimo'], [80, 'devoto']];
 const stageOf = a => STAGES.reduce((n, [lo, s]) => a >= lo ? s : n, 'hostil');
-const S = { bots: [], cat: '', tag: '', q: '', status: {}, chat: null, bot: null, busy: null };
+const S = { bots: [], cat: '', tags: [], xtags: [], q: '', status: {}, chat: null, bot: null, busy: null, folders: [], folder: '', drag: null };
 
 /* texto do bot: *ações* em itálico e "falas" destacadas, sem HTML do modelo */
 function rich(text) {
@@ -171,6 +171,8 @@ setInterval(status, 10000);
 async function route() {
   const h = location.hash.slice(1) || '/', [, a, b] = h.split('/');
   try {
+    document.body.classList.toggle('home', !['criar', 'criar-grupo', 'bot', 'chat'].includes(a));   // a barra de busca/criar só aparece na tela de cards
+    $('#view').oncontextmenu = null;                                                                   // o menu do "ar" é só da tela de cards
     if (a === 'criar') return creator(b || null);
     if (a === 'criar-grupo') return creator(null, true);
     if (a === 'bot') return room(b, null);
@@ -229,22 +231,101 @@ async function chatsModal(r) {
 
 /* ---------- explorar ---------- */
 async function explore() {
-  S.bots = await api('/api/bots?lang=' + LANG);
+  const [bots, fols] = await Promise.all([api('/api/bots?lang=' + LANG), api('/api/folders').catch(() => [])]); S.bots = bots; S.folders = fols;
+  if (S.folder && S.folder !== 'fav' && !S.folders.some(f => f.id === S.folder)) S.folder = '';
   const v = $('#view'); v.innerHTML = ''; const w = el('div', 'explore'); v.append(w);
-  const cats = el('div', 'chips'), tags = el('div', 'chips'); w.append(cats, el('div', 'sep'), tags, el('div', 'sep'), el('div', 'grid'));   w.lastChild.id = 'grid';   // categorias | tags | personagens
+  const cats = el('div', 'chips'), tags = el('div', 'chips'), fb = el('div', 'folders'), grid = el('div', 'grid'); fb.id = 'folders'; grid.id = 'grid';
+  w.append(cats, el('div', 'sep'), tags, el('div', 'sep'), fb, grid);   // categorias | tags | pastas | personagens
+  cats.append(el('span', 'rowtitle', t('Categorias'))); tags.append(el('span', 'rowtitle', t('Tags')));
   const used = [...new Set(S.bots.map(b => b.category).filter(Boolean))], allTags = {};
-  S.bots.forEach(b => (b.tags || []).forEach(t => allTags[t] = (allTags[t] || 0) + 1));
+  // a mesma tag escrita de jeitos diferentes ("tímida", "tímido(a)", "shy") conta uma vez, com o nome do catálogo
+  const tagId = x => { const r = catItem(x); return r ? tagLabel(x) : x; };
+  S.bots.forEach(b => [...new Set((b.tags || []).map(tagId))].forEach(t => allTags[t] = (allTags[t] || 0) + 1));
   [['', t('Todos')], ...CATS.filter(c => used.includes(c)).map(c => [c, c]), ...used.filter(c => !CATS.includes(c)).map(c => [c, c])].forEach(([k, t]) => {
     const c = el('span', 'chip' + (S.cat === k ? ' on' : ''), k ? catLabel(t) : t); c.title = catHint(t); c.onclick = () => { S.cat = k; explore(); }; cats.append(c); });
-  Object.entries(allTags).sort((a, b) => b[1] - a[1]).slice(0, 30).forEach(([t]) => {
-    const c = el('span', 'chip' + (S.tag === t ? ' on' : ''), '#' + tagLabel(t)); c.title = tagHint(t); c.onclick = () => { S.tag = S.tag === t ? '' : t; explore(); }; tags.append(c); });
-  drawGrid();
+  // tags: clique deixa só quem tem (várias = precisa ter todas); botão direito esconde quem tem (vermelho); de novo desmarca
+  const shown = Object.entries(allTags).sort((a, b) => b[1] - a[1]).slice(0, 30).map(([t]) => t);
+  [...shown, ...[...S.tags, ...S.xtags].filter(t => !shown.includes(t) && !shown.includes(tagId(t)))].forEach(tg => {
+    const on = S.tags.includes(tg), off = S.xtags.includes(tg);
+    const c = el('span', 'chip' + (on ? ' on' : off ? ' off' : ''), '#' + tagLabel(tg)); c.title = tagHint(tg) + (tagHint(tg) ? '\n' : '') + t('Clique: só quem tem · botão direito: esconder quem tem');
+    const flip = (a, b) => { S[b] = S[b].filter(x => x !== tg); S[a] = S[a].includes(tg) ? S[a].filter(x => x !== tg) : [...S[a], tg]; explore(); };
+    c.onclick = () => flip('tags', 'xtags');
+    c.oncontextmenu = e => { e.preventDefault(); e.stopPropagation(); flip('xtags', 'tags'); };
+    tags.append(c); });
+  // botão direito no "ar" da área de cards: criar personagem, grupo ou pasta
+  v.oncontextmenu = e => { if (e.target.closest('.card, .folder, .ftitle, .chip, input, textarea')) return; e.preventDefault();
+    popMenu(e, '', [[t('Criar personagem'), () => location.hash = '#/criar'], [t('Criar grupo'), () => location.hash = '#/criar-grupo'], [t('Criar pasta'), () => folderModal()]]); };
+  drawFolders(); drawGrid();
+}
+const filtering = () => !!(S.q || S.cat || S.tags.length);
+/* o card tem a tag? Todas as tags dele e a categoria contam (não só as 4 que aparecem), e a mesma tag em outra forma também
+   ("tímida" = "tímido(a)", "elfa" = "elfo / elfa", tag traduzida = a original) */
+const tagItem = s => { const r = catItem(s); return r ? r.it : null; };
+const hasTag = (b, tg) => { const it = tagItem(tg);
+  return [...(b.tags || []), b.category].filter(Boolean).some(x => { const r = tagItem(x); return it && r ? r === it : sameTag(x, tg); }); };
+const FAV_COLOR = '#f5c542';
+/* pastas: Favoritos (sempre) + as do usuário; dentro de uma, um botão de voltar que também recebe cards (tira da pasta) */
+function drawFolders() {
+  const box = $('#folders'); if (!box) return; box.innerHTML = '';
+  if (S.folder) {
+    const f = S.folder === 'fav' ? { name: t('Favoritos'), color: FAV_COLOR } : S.folders.find(x => x.id === S.folder) || {};
+    const back = el('button', 'folder back', '← ' + t('Todos')); back.type = 'button'; back.onclick = () => { S.folder = ''; explore(); };
+    if (S.folder !== 'fav') { back.title = t('Solte um card aqui para tirar da pasta'); dropTarget(back, id => setMeta(id, { remove: S.folder }, t('Todos'))); }
+    const ti = el('div', 'ftitle'); ti.style.setProperty('--fc', f.color); ti.append(el('span', 'fdot'), el('b', '', f.name || ''));
+    if (S.folder !== 'fav') {
+      const mb = el('button', 'fburger', '☰'); mb.type = 'button'; mb.title = t('Opções da pasta'); mb.onclick = e => { e.stopPropagation(); folderMenu(e, f, true); }; ti.append(mb);
+      ti.oncontextmenu = e => { e.preventDefault(); e.stopPropagation(); folderMenu(e, f, true); }; }
+    box.append(back, ti); return;
+  }
+  if (filtering()) return;                                       // busca e filtros mostram tudo, sem pastas
+  const tg = el('div', 'fview'), bc = el('button', 'fvb' + (folderView() === 'card' ? ' on' : ''), '▦'), bl = el('button', 'fvb' + (folderView() === 'list' ? ' on' : ''), '☰');
+  bc.title = t('Pastas como cards'); bl.title = t('Pastas em lista');
+  bc.onclick = () => setFolderView('card'); bl.onclick = () => setFolderView('list'); tg.append(el('span', 'dim', t('Pastas')), bc, bl);
+  box.append(tg);
+  if (folderView() === 'list') folderTiles().forEach(f => box.append(folderNode(f, false)));
+}
+/* pastas como cards (padrão) ou em lista; a escolha fica guardada neste navegador */
+const folderView = () => { try { return localStorage.getItem('oniria-fview') || 'card'; } catch { return 'card'; } };
+function setFolderView(v) { try { localStorage.setItem('oniria-fview', v); } catch {} drawFolders(); drawGrid(); }
+const folderTiles = () => [{ id: 'fav', name: t('Favoritos'), color: FAV_COLOR, list: S.bots.filter(b => b.fav) },
+  ...S.folders.map(f => Object.assign({}, f, { list: S.bots.filter(b => inFolder(b, f.id)) }))];
+const inFolder = (b, id) => (b.folders || []).includes(id);       // um card pode estar em várias pastas
+const FOLDER_SVG = '<svg viewBox="0 0 64 52"><path d="M4 8a5 5 0 0 1 5-5h15l6 6h25a5 5 0 0 1 5 5v31a5 5 0 0 1-5 5H9a5 5 0 0 1-5-5z"/></svg>';
+function folderNode(f, asCard) {
+  const fav = f.id === 'fav', d = el('div', (asCard ? 'card fcard' : 'folder') + (fav ? ' favf' : '')); d.style.setProperty('--fc', f.color);
+  const eff = f.tags || [];
+  d.title = eff.length ? t('Tags: {0}', eff.map(tagLabel).join(', ')) : '';
+  const fs = el('div', 'ffaces'); f.list.slice(0, 4).forEach(b => { const x = el('span'); face(x, b); fs.append(x); });
+  if (asCard) {
+    const pic = el('div', 'pic'), ic = el('span', 'fbig'); ic.innerHTML = fav ? '★' : FOLDER_SVG; pic.append(ic, fs);
+    const body = el('div', 'body'); body.append(el('h3', '', f.name), el('p', '', (f.list.length === 1 ? t('1 personagem') : t('{0} personagens', f.list.length))));
+    const tg = el('div', 'tags'); eff.slice(0, 4).forEach(x => tg.append(el('span', 'tag', tagLabel(x)))); body.append(tg);
+    d.append(pic, body);
+  } else {
+    const ic = el('span', 'fic', fav ? '★' : ''), tx = el('div', 'ftx'); tx.append(el('b', '', f.name), el('span', 'dim', (f.list.length === 1 ? t('1 personagem') : t('{0} personagens', f.list.length))));
+    d.append(ic, tx, fs);
+  }
+  d.onclick = () => { S.folder = f.id; explore(); };
+  d.oncontextmenu = e => { e.preventDefault(); e.stopPropagation(); if (!fav) folderMenu(e, f); };
+  dropTarget(d, id => fav ? setMeta(id, { fav: true }, f.name) : setMeta(id, { add: f.id }, f.name));
+  return d;
+}
+function dropTarget(node, fn) {
+  node.ondragover = e => { if (!S.drag) return; e.preventDefault(); node.classList.add('dropon'); };
+  node.ondragleave = () => node.classList.remove('dropon');
+  node.ondrop = async e => { e.preventDefault(); node.classList.remove('dropon'); const id = S.drag; S.drag = null; if (id) await fn(id, e); };
+}
+async function setMeta(id, patch, where) {
+  try { await api(`/api/bots/${id}/meta`, { method: 'POST', body: patch }); if (where) toast(t('Movido para {0}', where)); } catch (e) { toast(e.message, 5000); }
+  explore();
 }
 function drawGrid() {
   const g = $('#grid'); if (!g) return; g.innerHTML = '';
-  const list = S.bots.filter(b => (!S.cat || b.category === S.cat) && (!S.tag || (b.tags || []).includes(S.tag)) &&
-    (!S.q || [b.name, b.short, b.category, ...(b.tags || [])].join(' ').toLowerCase().includes(S.q)));
-  if (!list.length && S.bots.length) { g.replaceWith(Object.assign(el('div', 'empty', t('Nada com esse filtro.')), { id: 'grid' })); return; }
+  const inView = b => S.folder === 'fav' ? b.fav : S.folder ? inFolder(b, S.folder) : filtering() || !(b.folders || []).length;
+  const list = S.bots.filter(b => inView(b) && (!S.cat || b.category === S.cat) && S.tags.every(x => hasTag(b, x)) && !S.xtags.some(x => hasTag(b, x)) &&
+    (!S.q || [b.name, b.short, b.category, ...(b.tags || [])].join(' ').toLowerCase().includes(S.q))).sort((a, b) => (b.fav ? 1 : 0) - (a.fav ? 1 : 0));
+  if (!S.folder && !filtering() && folderView() === 'card' && S.bots.length) folderTiles().forEach(f => g.append(folderNode(f, true)));   // pastas como cards, antes dos personagens
+  if (!list.length && S.bots.length) { if (S.folder || filtering()) g.replaceWith(Object.assign(el('div', 'empty', S.folder ? t('Pasta vazia. Arraste cards para cá.') : t('Nada com esse filtro.')), { id: 'grid' })); return; }
   if (!S.bots.length) {                                         // biblioteca vazia: card de criar com a estrela do app
     const c = el('div', 'card new'), pic = el('div', 'pic'); pic.innerHTML = STAR_SVG;
     const body = el('div', 'body'); body.append(el('h3', '', t('Criar personagem')), el('p', '', t('Comece um personagem do zero')));
@@ -252,34 +333,115 @@ function drawGrid() {
   }
   list.forEach(b => {
     const grp = (b.members || []).length > 0;
-    const c = el('div', 'card' + (grp ? ' grp' : '')), pic = el('div', 'pic'); face(pic, b); c.dataset.id = b.id;
-    if (!grp) c.title = t('Botão direito: escolher para montar um grupo');
+    const c = el('div', 'card' + (grp ? ' grp' : '') + (b.fav ? ' favd' : '')), pic = el('div', 'pic'); face(pic, b); c.dataset.id = b.id;
+    c.title = t('Botão direito: opções · arraste para uma pasta ou sobre outro card');
     const body = el('div', 'body'); body.append(el('h3', '', b.name));
     if (grp) { const fs = el('div', 'gav'); b.members.slice(0, 5).forEach(m => { const f = el('span'); face(f, m); f.title = m.name; fs.append(f); }); body.append(fs);
       pic.append(el('span', 'gbadge', t('Grupo · {0}', b.members.length))); }
+    if (b.fav) { const st = el('span', 'fstar', '★'); st.title = t('Favorito'); pic.append(st); }
     body.append(el('p', '', b.short || b.personality || ''));
     const tg = el('div', 'tags'); [b.category && catLabel(b.category), ...(b.tags || []).slice(0, 4).map(tagLabel)].filter(Boolean).forEach(t => tg.append(el('span', 'tag', t))); body.append(tg);
     const x = el('button', 'del', '🗑'); x.title = t('Apagar personagem'); x.onclick = async e => { e.stopPropagation(); if (await delBot(b)) explore(); };
     const ed = el('button', 'del ed', '✎'); ed.title = t('Editar personagem'); ed.onclick = e => { e.stopPropagation(); location.hash = '#/criar/' + b.id; };
     c.append(pic, body, x, ed);
     c.onclick = () => { if (S.pick) { if (!grp) togglePick(b.id); return; } location.hash = '#/bot/' + b.id; };
-    c.oncontextmenu = e => { e.preventDefault(); if (S.pick) { if (!grp) togglePick(b.id); return; } cardMenu(e, b, grp); };
+    c.oncontextmenu = e => { e.preventDefault(); e.stopPropagation(); if (S.pick) { if (!grp) togglePick(b.id); return; } cardMenu(e, b, grp); };
+    // arrastar: para uma pasta (move) ou sobre outro card (criar grupo ou pasta com os dois)
+    c.draggable = true;
+    c.ondragstart = e => { S.drag = b.id; e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', b.id); document.body.classList.add('dragging'); };
+    c.ondragend = () => { S.drag = null; document.body.classList.remove('dragging'); document.querySelectorAll('.dropon').forEach(x => x.classList.remove('dropon')); };
+    dropTarget(c, (id, e) => { if (id !== b.id) dropMenu(e, S.bots.find(x => x.id === id), b); });
     g.append(c);
   });
   paintPick();
 }
-/* botão direito num card: criar grupo (começa a escolha), editar, apagar */
-function cardMenu(e, b, grp) {
+/* menu do botão direito: [texto, ação, classe] */
+function popMenu(e, title, items) {
   const old = $('#cmenu'); if (old) old.remove();
   const m = el('div', 'mmenu cmenu'); m.id = 'cmenu';
-  const item = (txt, fn, cls) => { const i = el('button', 'mi' + (cls ? ' ' + cls : ''), txt); i.onclick = ev => { ev.stopPropagation(); m.remove(); fn(); }; m.append(i); };
-  m.append(el('div', 'mh', b.name));
-  if (!grp) item(t('Criar grupo'), () => togglePick(b.id));
-  item(t('Editar'), () => { location.hash = '#/criar/' + b.id; });
-  item(t('Apagar'), async () => { if (await delBot(b)) explore(); }, 'danger');
+  if (title) m.append(el('div', 'mh', title));
+  items.filter(Boolean).forEach(([txt, fn, cls]) => { const i = el('button', 'mi' + (cls ? ' ' + cls : '')); if (typeof txt === 'string') i.textContent = txt; else i.append(txt);
+    i.onclick = ev => { ev.stopPropagation(); m.remove(); fn(); }; m.append(i); });
   document.body.append(m); placeMenu(m, null, { x: e.clientX, y: e.clientY });
   const close = ev => { if (!m.contains(ev.target)) { m.remove(); document.removeEventListener('mousedown', close, true); } };
   setTimeout(() => document.addEventListener('mousedown', close, true));
+}
+const fItem = (f, on) => { const s = el('span', 'fmi'); s.style.setProperty('--fc', f.color); s.append(el('span', 'fdot'), f.name); if (on !== undefined) s.append(el('span', 'fchk', on ? '✓' : '')); return s; };
+/* botão direito num card: favoritar, pastas, criar grupo, editar, apagar */
+function cardMenu(e, b, grp) {
+  popMenu(e, b.name, [
+    [b.fav ? t('Tirar dos favoritos') : '★ ' + t('Favoritar'), () => setMeta(b.id, { fav: !b.fav })],
+    [t('Pastas') + ' ›', () => folderPick(e, b)],
+    S.folder && S.folder !== 'fav' && [t('Tirar desta pasta'), () => setMeta(b.id, { remove: S.folder }, t('Fora de {0}', (S.folders.find(x => x.id === S.folder) || {}).name || ''))],
+    !grp && [t('Criar grupo'), () => togglePick(b.id)],
+    [t('Editar'), () => { location.hash = '#/criar/' + b.id; }],
+    [t('Apagar'), async () => { if (await delBot(b)) explore(); }, 'danger']]);
+}
+/* pastas do card: cada uma liga/desliga (✓ = está nela); o card pode estar em várias */
+function folderPick(e, b) {
+  popMenu(e, t('Pastas'), [
+    ...S.folders.map(f => { const on = inFolder(b, f.id);
+      return [fItem(f, on), () => on ? setMeta(b.id, { remove: f.id }, t('Fora de {0}', f.name)) : setMeta(b.id, { add: f.id }, f.name), on ? 'on' : '']; }),
+    ['+ ' + t('Nova pasta…'), () => folderModal(null, [b.id])]]);
+}
+function folderMenu(e, f, inside) {
+  popMenu(e, f.name, [
+    !inside && [t('Abrir'), () => { S.folder = f.id; explore(); }],
+    [t('Editar pasta'), () => folderModal(f)],
+    [t('Apagar pasta'), async () => { if (!(await ask(t('Apagar a pasta "{0}"? Os personagens dela voltam para o início.', f.name), t('Apagar'), true))) return;
+      await api('/api/folders/' + f.id, { method: 'DELETE' }); if (S.folder === f.id) S.folder = ''; explore(); }, 'danger']]);
+}
+/* card solto sobre outro card */
+function dropMenu(e, a, b) {
+  if (!a || !b) return; const grp = x => (x.members || []).length > 0;
+  popMenu(e, a.name + ' + ' + b.name, [
+    !grp(a) && !grp(b) && [t('Criar grupo com os dois'), async () => { try { const g = await api('/api/groups', { method: 'POST', body: { bots: [b.id, a.id] } }); location.hash = '#/criar/' + g.id; } catch (er) { toast(er.message, 6000); } }],
+    [t('Criar pasta com os dois'), () => folderModal(null, [b.id, a.id])]]);
+}
+/* seletor de tags: a lista fica aberta ao clicar, filtra pelo que se escreve (o trecho depois da última vírgula), e escolher
+   uma tag já põe a vírgula para a próxima. first: tags que aparecem primeiro (as dos personagens escolhidos) */
+function tagPicker(value, first) {
+  first = first || []; const w = el('div', 'tpick'), inp = el('input'), list = el('div', 'tpl'); w.append(inp, list); list.hidden = true;
+  inp.placeholder = t('ex.: fantasia, yandere, romance lento'); inp.value = value.length ? value.join(', ') + ', ' : '';
+  const all = [...new Set([...first, ...S.bots.flatMap(b => b.tags || [])])], low = x => String(x).toLowerCase();
+  const parts = () => inp.value.split(',').map(x => x.trim());
+  const draw = () => { const p = parts(), cur = low(p[p.length - 1] || ''), chosen = p.slice(0, -1).map(low); list.innerHTML = '';
+    all.filter(x => !chosen.includes(low(x)) && (!cur || low(x).includes(cur) || low(tagLabel(x)).includes(cur))).slice(0, 60).forEach(x => {
+      const o = el('button', 'tpo' + (first.includes(x) ? ' pri' : ''), tagLabel(x)); o.type = 'button';
+      o.onmousedown = e => { e.preventDefault(); const q = parts(); q[q.length - 1] = x; inp.value = q.join(', ') + ', '; draw(); };
+      list.append(o); });
+    list.hidden = !list.children.length; };
+  inp.onfocus = draw; inp.onclick = draw; inp.oninput = draw; inp.onblur = () => setTimeout(() => { list.hidden = true; }, 150);
+  inp.onkeydown = e => { if (e.key === 'Escape') list.hidden = true; };
+  return { node: w, get: () => [...new Set(parts().filter(Boolean))] };
+}
+/* criar ou editar pasta: nome, cor e tags (obrigatória; personagem com uma delas entra sozinho) */
+const FOLDER_COLORS = ['#7f5bd6', '#b884ff', '#e0569b', '#ef7a8a', '#f08a4b', '#f5c542', '#57c785', '#3fb6c6', '#4a8fe7', '#8a93a6'];
+function folderModal(f, bots) {
+  const bg = el('div', 'modal-bg'), m = el('div', 'modal fmodal'); bg.append(m); document.body.append(bg); bg.onclick = e => { if (e.target === bg) bg.remove(); };
+  m.append(el('h2', '', f ? t('Editar pasta') : t('Criar pasta')));
+  const nm = el('input'); nm.value = f ? f.name : ''; nm.placeholder = t('Nome da pasta'); nm.maxLength = 60;
+  let color = f ? f.color : FOLDER_COLORS[S.folders.length % FOLDER_COLORS.length];
+  const sw = el('div', 'fswatch'), pick = el('input'); pick.type = 'color'; pick.title = t('Outra cor');
+  const paint = () => { sw.querySelectorAll('.sw').forEach(x => x.classList.toggle('on', x.dataset.c === color)); pick.value = color; };
+  FOLDER_COLORS.forEach(c => { const x = el('button', 'sw'); x.type = 'button'; x.dataset.c = c; x.style.background = c; x.onclick = () => { color = c; paint(); }; sw.append(x); });
+  pick.oninput = () => { color = pick.value; paint(); }; sw.append(pick); paint();
+  // tags: obrigatória ao menos uma; criando a partir de personagens, uma delas tem de ser de um deles (essas vêm primeiro na lista)
+  const picked = (bots || []).map(id => S.bots.find(b => b.id === id)).filter(Boolean), own = [...new Set(picked.flatMap(b => b.tags || []))];
+  const tp = tagPicker(f ? f.tags || [] : own.length === 1 ? own : [], own);
+  m.append(field(t('Nome da pasta'), nm), field(t('Cor'), sw), field(t('Tags da pasta'), tp.node),
+    el('div', 'dim fhint', t('Obrigatório: pelo menos uma tag. Personagens com uma destas tags entram aqui sozinhos (podem estar em outras pastas também).')));
+  const row = el('div', 'row'), no = el('button', 'btn ghost', t('Cancelar')), ok = el('button', 'btn', t('Salvar')); row.append(el('span', 'grow'), no, ok); m.append(row);
+  no.onclick = () => bg.remove();
+  ok.onclick = async () => { const tags = tp.get(), k = x => x.toLowerCase();
+    if (!nm.value.trim()) { toast(t('Dê um nome à pasta.')); nm.focus(); return; }
+    if (!tags.length) { toast(t('Escolha pelo menos uma tag.')); return; }
+    if (own.length && !tags.some(x => own.map(k).includes(k(x)))) { toast(t('Use pelo menos uma tag dos personagens escolhidos: {0}', own.map(tagLabel).join(', ')), 6000); return; }
+    try {
+      const r = await api('/api/folders', { method: 'POST', body: { id: f ? f.id : '', name: nm.value, color, tags, bots: bots || [] } });
+      bg.remove(); if (bots && bots.length) toast(t('Movido para {0}', r.name)); explore(); } catch (e) { toast(e.message, 5000); } };
+  nm.onkeydown = e => { if (e.key === 'Enter') ok.click(); };
+  setTimeout(() => nm.focus(), 0);
 }
 /* montar grupo: botão direito num personagem começa a escolha; os outros entram com clique; confirma no botão embaixo à direita */
 function togglePick(id) { S.pick = S.pick || []; const i = S.pick.indexOf(id); if (i >= 0) S.pick.splice(i, 1); else S.pick.push(id); if (!S.pick.length) S.pick = null; paintPick(); }
@@ -529,11 +691,10 @@ async function genStudio(obj, onUse, members) {   // members (grupo): [{name, ge
   const head = el('div', 'st-head'); ns.classList.add('st-nsfw');
   if (!isGroup) { head.append(el('h2', '', t('Gerar imagem')), ns); mid.append(head, field(t('Modelo de imagem'), ck), ck_hint, two, field(t('Prompt da imagem'), pr), hint, row); m.append(left, mid); return; }
   pr.value = ''; pr.placeholder = t('Extra para este personagem (opcional): roupa, pose, cenário');
-  gBox.append(field(t('Quem aparece'), who), field(t('Prompt: base, cenário e ação'), gp), el('div', 'dim fhint', t('1ª linha: geral (contagem, cenário, ação). Uma linha "Nome: …" por personagem, com o visual dele.')));
+  gBox.append(field(t('Quem aparece'), who), field(t('Prompt: base, cenário e ação'), gp));
   oBox.append(field(t('Personagem'), one), field(t('Extra'), pr));
   head.append(tabs, ns);
-  mid.append(el('h2', '', t('Gerar imagem')), head, field(t('Modelo de imagem'), ck), ck_hint, two, gBox, oBox,
-    el('div', 'dim fhint', t('Enquadramentos com 🔥 aparecem com NSFW ligado.')), row); m.append(left, mid);
+  mid.append(el('h2', '', t('Gerar imagem')), head, field(t('Modelo de imagem'), ck), ck_hint, two, gBox, oBox, row); m.append(left, mid);
   const saved = String(obj.img_scene || '');   // texto salvo da última vez (ou só o cenário, no formato antigo)
   if ((members || []).some(mb => mb.name && saved.toLowerCase().includes('\n' + mb.name.toLowerCase() + ':'))) gp.value = saved; else rebuild();
   setMode('grupo'); if (obj.img_gframe && [...fr.options].some(o => o.value === obj.img_gframe)) fr.value = obj.img_gframe;
@@ -700,9 +861,9 @@ function setupPanel(su) {
   const go = el('button', 'btn', t('Começar')); go.disabled = !(su.llama && su.model); go.onclick = async () => { await api('/api/start', { method: 'POST' }); box.dataset.sig = ''; }; box.append(go);
 }
 function fmtEta(s) { return s <= 1 ? t('quase lá') : s < 60 ? t('faltam ~{0} s', s) : t('faltam ~{0} min', Math.ceil(s / 60)); }
-function bootSky() {                                           // estrelinhas que pulsam ao fundo do loading
-  const sky = $('#boot .sky'); if (!sky || sky.dataset.done) return; sky.dataset.done = 1;
-  for (let i = 0; i < 26; i++) { const s = el('span', 'pstar'); s.innerHTML = STAR_SVG; const z = 6 + Math.random() * 14;
+function bootSky(sel = '#boot .sky', n = 26) {               // estrelinhas que pulsam ao fundo do loading (e do app: #sky)
+  const sky = $(sel); if (!sky || sky.dataset.done) return; sky.dataset.done = 1;
+  for (let i = 0; i < n; i++) { const s = el('span', 'pstar'); s.innerHTML = STAR_SVG; const z = 6 + Math.random() * 14;
     Object.assign(s.style, { left: (Math.random() * 100).toFixed(1) + '%', top: (Math.random() * 100).toFixed(1) + '%', width: z + 'px', height: z + 'px', animationDelay: (Math.random() * 4).toFixed(2) + 's', animationDuration: (2.4 + Math.random() * 2.6).toFixed(2) + 's' });
     sky.append(s); }
 }
@@ -739,7 +900,8 @@ async function bootScreen(first) {
 
 (() => {   // textos fixos da página e botão de idioma
   document.documentElement.lang = LOCALES[LANG];
-  if (new URLSearchParams(location.search).get('app') === '1') document.body.classList.add('app');   // dentro da janela própria: fundo translúcido
+  if (new URLSearchParams(location.search).get('app') === '1') { document.body.classList.add('app'); document.documentElement.classList.add('app'); }   // dentro da janela própria: fundo translúcido
+  bootSky('#sky', 22);
   { const ub = el('button', 'ubtn'); ub.id = 'ubtn'; ub.onclick = userModal; $('#bar .bl').append(ub); userBtn(); }
   $('#search').placeholder = t('Buscar personagens…'); $('#b-import').textContent = t('Importar'); lbl($('#b-new'), t('+ Criar personagem')); $('#b-off').title = t('Desligar tudo (libera a placa)');
   $('#boot-l').textContent = t('Preparando…');
