@@ -2,7 +2,7 @@
 se houver novidade, troca só os arquivos do programa. data/, models/, bin/ e logs/ nunca são tocados.
 Instalação via git (sem mudanças locais): git pull. Instalação via ZIP: baixa o zip da Release e copia por cima,
 com cópia de segurança dos arquivos antigos (restaurada se algo der errado)."""
-import io, json, os, shutil, subprocess, tempfile, time, urllib.request, zipfile
+import io, json, os, shutil, subprocess, time, urllib.request, zipfile
 
 R = os.path.dirname(os.path.abspath(__file__))
 REPO = os.environ.get('ONIRIA_REPO', 'Marxs69/Oniria')

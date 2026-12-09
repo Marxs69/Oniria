@@ -5,7 +5,7 @@ import base64, io, json, math, os, random, re, sys, threading, time, urllib.requ
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs
 
-import store, prompt
+import store, prompt, modelinfo
 
 R = store.R
 WEB = os.path.join(R, 'web')
@@ -40,7 +40,7 @@ def loading_info():
 def setup_info():
     cfg = store.config(); path = engine.model_path(cfg['model'])
     return {'llama': bool(engine.find_llama()), 'model': bool(path and os.path.isfile(path)), 'emb': bool(cfg.get('emb_model') and os.path.isfile(engine.model_path(cfg['emb_model']))),
-            'comfy': bool(cfg.get('comfy_dir')), 'catalog': engine.CATALOG, 'downloads': engine.DL, 'asset': engine.llama_asset()}
+            'comfy': bool(cfg.get('comfy_dir')), 'catalog': modelinfo.catalog(store.lang()), 'downloads': engine.DL, 'asset': engine.llama_asset()}
 
 
 def model_list():
@@ -72,9 +72,9 @@ def sampling(cfg):
     return dict({k: cfg[k] for k in ('temperature', 'top_p', 'top_k', 'min_p', 'repeat_penalty')}, chat_template_kwargs={'enable_thinking': False})
 
 
-def complete(messages, max_tokens=800):
+def complete(messages, max_tokens=800, temperature=0.4):
     cfg = store.config()
-    body = dict(sampling(cfg), messages=messages, max_tokens=max_tokens, stream=False, temperature=0.4)
+    body = dict(sampling(cfg), messages=messages, max_tokens=max_tokens, stream=False, temperature=temperature)
     with llm_post('/v1/chat/completions', body) as r:
         return json.load(r)['choices'][0]['message']['content']
 
@@ -91,32 +91,50 @@ def norm(v):
     return [x / n for x in v]
 
 
+def emb_prefix(kind):
+    """cada modelo de embeddings espera um prefixo: nomic (search_document/search_query), Qwen3 (instrução só na busca)"""
+    n = os.path.basename(store.config().get('emb_model') or '').lower()
+    if 'nomic' in n: return 'search_document: ' if kind == 'doc' else 'search_query: '
+    if 'qwen' in n and kind == 'query':
+        return 'Instruct: Given the latest messages of a roleplay, retrieve earlier passages of the same story that are relevant\nQuery: '
+    return ''
+
+
+def mem_for(cid):
+    """memória da conversa; se foi feita com outro modelo de embeddings, os vetores não servem: recomeça (reindexa sozinha)"""
+    m = store.mem(cid); cur = os.path.basename(store.config().get('emb_model') or '')
+    if m.get('model', cur) != cur or ('model' not in m and m.get('chunks') and 'nomic' not in cur.lower()):
+        m = {'chunks': [], 'upto': 0}
+    m['model'] = cur
+    return m
+
+
 def mem_index(c, b):
     """vetoriza as mensagens que já saíram da janela protegida (as últimas N nunca entram)"""
     cfg = store.config()
     if not llm_ok(cfg['emb_url']): return
-    m = store.mem(c['id']); done = m.get('upto', 0); msgs = c['msgs']; upto = max(0, len(msgs) - cfg['rag_protect'])
+    m = mem_for(c['id']); done = m.get('upto', 0); msgs = c['msgs']; upto = max(0, len(msgs) - cfg['rag_protect'])
     if upto <= done: return
     per = c.get('persona') or {}; chunk, chunks, start = [], [], done
     for i in range(done, upto):
         x = msgs[i]
-        if x['role'] == 'intro': continue
+        if x['role'] in ('intro', 'image'): continue
         who = b['name'] if x['role'] == 'bot' else (per.get('name') or 'Você')
         chunk.append(f"{who}: {x['text']}")
         if sum(len(s) for s in chunk) >= 1500 or i == upto - 1:
             chunks.append((start, i + 1, '\n'.join(chunk))); chunk = []; start = i + 1
     if not chunks: return
-    vecs = embed(['search_document: ' + t for _, _, t in chunks])
+    vecs = embed([emb_prefix('doc') + t for _, _, t in chunks])
     for (a, z, t), v in zip(chunks, vecs):
         m['chunks'].append({'a': a, 'z': z, 'text': t, 'v': [round(x, 5) for x in norm(v)]})
     m['upto'] = upto; store.save_mem(c['id'], m)
 
 
 def mem_recall(c):
-    cfg = store.config(); m = store.mem(c['id'])
+    cfg = store.config(); m = mem_for(c['id'])
     if not m['chunks'] or not llm_ok(cfg['emb_url']): return []
-    q = '\n'.join(x['text'] for x in c['msgs'][-5:] if x['role'] != 'intro')
-    qv = norm(embed(['search_query: ' + q])[0])
+    q = '\n'.join(x['text'] for x in c['msgs'][-5:] if x['role'] not in ('intro', 'image'))
+    qv = norm(embed([emb_prefix('query') + q])[0])
     scored = sorted(((sum(a * b for a, b in zip(qv, ch['v'])), ch) for ch in m['chunks']), key=lambda t: -t[0])
     return [ch['text'] for s, ch in scored[:cfg['rag_top_k']] if s >= cfg['rag_threshold']]
 
@@ -134,20 +152,143 @@ def maybe_summarize(c, b):
         print('resumo falhou:', e, file=sys.stderr); return False
 
 
+def as_chat_bot(b):
+    """o personagem como o prompt usa. Num cartão de grupo: os membros vão em _members, as expressões de cada um
+    viram "Nome: expressão" e cada membro entra no elenco (afinidade própria)"""
+    if not b or not b.get('members'): return b
+    mem = b['members']; x = dict(b)
+    x['_members'] = mem
+    x['assets'] = list(b.get('assets') or []) + [dict(a, name=f"{m['name']}: {a['name']}") for m in mem for a in m.get('assets') or []]
+    names = {m['name'].lower() for m in mem}
+    x['cast'] = [{'name': m['name'], 'desc': m.get('identity') or m.get('short') or ''} for m in mem] + [c for c in b.get('cast') or [] if c['name'].lower() not in names]
+    x['facts'] = list(b.get('facts') or []) + [f"{m['name']}: {f}" for m in mem for f in m.get('facts') or []]
+    return x
+
+
+def chat_bot(c):
+    return as_chat_bot(store.bot(c['bot']))
+
+
+def member_out(g, mid):
+    """copia um membro do grupo para fora, como personagem comum: a ficha dele, as expressões, os fatos que ele guarda
+    (os dele e os fixados nas conversas do grupo que citam o nome), e o mundo, os módulos e o catálogo do grupo"""
+    m = next((x for x in g.get('members') or [] if x['mid'] == mid), None)
+    if not m: raise ValueError('não encontrado')
+    nm = m['name'].lower()
+    facts = list(m.get('facts') or [])
+    for c in store.chats(g['id']):
+        for f in (store.chat(c['id']) or {}).get('facts') or []:
+            if nm in f.lower() and f not in facts: facts.append(f)
+    b = {k: v for k, v in m.items() if k != 'mid'}
+    b.update({'facts': facts[:40], 'modules': g.get('modules') or {}, 'style': g.get('style'), 'lore': g.get('lore') or [], 'category': g.get('category', ''),
+              'tags': g.get('tags') or [], 'game': g.get('game', ''), 'vars': g.get('vars') or [], 'intro': '', 'greetings': [], 'members': []})
+    if b.get('assets') and b['modules']: b['modules'] = dict(b['modules'], expr=True)
+    return store.save_bot(b)
+
+
+def group_from(ids):
+    """cartão de grupo novo com cópias dos personagens escolhidos (os originais continuam na lista)"""
+    mem = [store.bot(i) for i in dict.fromkeys(ids)]; mem = [m for m in mem if m and not m.get('members')]
+    if len(mem) < 2: raise ValueError('escolha pelo menos 2 personagens')
+    en = store.en()
+    name = ', '.join(m['name'] for m in mem[:-1]) + (' and ' if en else ' e ') + mem[-1]['name']
+    mods = {k: any((m.get('modules') or {}).get(k) for m in mem) for k in store.MODULES}
+    tags = list(dict.fromkeys(t for m in mem for t in m.get('tags') or []))[:20]
+    return store.save_bot({'name': name, 'members': [dict(m, mid='') for m in mem], 'modules': mods, 'tags': tags,
+                           'category': 'Multi-character' if en else 'Multipersonagem', 'image': mem[0].get('image', ''),
+                           'short': ' · '.join(m.get('short') or m['name'] for m in mem)[:300],
+                           'lore': [e for m in mem for e in m.get('lore') or []], 'world': mem[0].get('world', '')})
+
+
+# ---------- imagem da cena: o modelo de texto descreve o momento em tags, o gerador desenha os personagens presentes ----------
+GEN_COUNT = {'f': ('1girl', '2girls', '3girls'), 'm': ('1boy', '2boys', '3boys'), 'o': ('1other', '2others', '3others')}
+
+
+def gkind(g):
+    g = str(g or '').strip().lower()
+    if re.match(r'^(f|fem|feminino|female|mulher|woman)', g): return 'f'
+    if re.match(r'^(m|masc|masculino|male|homem|man)', g): return 'm'
+    return 'o'
+
+
+def look_of(x, generic=True):
+    """tags de aparência: o prompt de imagem, senão a aparência escrita, senão algo genérico pelo gênero"""
+    t = (x.get('img_prompt') or '').strip() or (x.get('appearance') or '').strip()
+    if t or not generic: return t
+    return {'f': 'adult woman', 'm': 'adult man'}.get(gkind(x.get('gender')), 'adult person')
+
+
+def scene_prompt(c, b, nsfw):
+    """(tags, presentes) da cena atual. Pede ao modelo de texto; sem ele, usa só os personagens"""
+    per = c.get('persona') or {}; mem = b.get('_members') or [b]
+    people = [{'name': m['name'], 'gender': m.get('gender'), 'age': m.get('age'), 'look': look_of(m)} for m in mem]
+    people.append({'name': per.get('name') or 'User', 'gender': per.get('gender'), 'age': per.get('age'), 'look': look_of(per), 'user': True})
+    recent = [x for x in c.get('msgs') or [] if x['role'] not in ('image',)][-6:]
+    who = lambda x: (L_('Cena', 'Scene') if x['role'] == 'intro' else (b['name'] if x['role'] == 'bot' else per.get('name') or 'User'))
+    story = '\n'.join(f"{who(x)}: {x['text'][-900:]}" for x in recent)[-3500:]
+    def count(ps):
+        n = {'f': 0, 'm': 0, 'o': 0}
+        for p in ps: n[gkind(p.get('gender'))] += 1
+        return ', '.join(GEN_COUNT[k][min(v, 3) - 1] for k, v in n.items() if v)
+    if llm_ok(store.config()['llm_url']) and story.strip():
+        sysm = ('You turn the latest moment of a roleplay into an image prompt for a Stable Diffusion XL model: Danbooru-style tags in English. '
+                'Reply with JSON only, no comments.')
+        rule = 'Nudity and sex are allowed if the scene has them.' if nsfw else 'Keep it SFW: everyone stays clothed, no sexual content.'
+        user = ('Characters (copy their look tags exactly when they are visible):\n' +
+                '\n'.join(f"- {p['name']} ({p.get('gender') or '?'}{', ' + str(p['age']) if p.get('age') else ''}){' [the user]' if p.get('user') else ''}: {p['look']}" for p in people) +
+                f"\n\nLatest messages:\n{story}\n\n{rule}\n"
+                'Return: {"present": [names of the characters visible in this exact moment], '
+                '"tags": "for each present character: their look tags followed by pose, action and expression; then setting, lighting and camera tags. '
+                'At most 60 tags, comma separated, no names, no sentences."}')
+        try:
+            out = complete([{'role': 'system', 'content': sysm}, {'role': 'user', 'content': user}], 500)
+            j = json.loads(re.search(r'\{[\s\S]*\}', out).group(0))
+            pres = [p for p in people if any(str(n).strip().lower() == p['name'].lower() for n in j.get('present') or [])] or people[:-1]
+            return f"{count(pres)}, {strip_count(str(j.get('tags') or ''))}", [p['name'] for p in pres]
+        except Exception as e:
+            print('cena: o modelo não descreveu a cena:', e, file=sys.stderr)
+    pres = people[:-1]
+    return f"{count(pres)}, " + strip_count(', '.join(p['look'] for p in pres)), [p['name'] for p in pres]
+
+
+def strip_count(tags):
+    """tira contagens (1girl, 2boys, solo…) e qualidade repetida: a contagem certa vem dos presentes"""
+    out, seen = [], set()
+    for x in (y.strip() for y in tags.split(',')):
+        k = x.lower()
+        if not x or re.fullmatch(r'(\d\+?|multiple)\s*(girls?|boys?|others?)|solo|masterpiece|best quality|high quality|absurdres', k) or k in seen: continue
+        seen.add(k); out.append(x)
+    return ', '.join(out)
+
+
+def L_(pt, en): return en if store.en() else pt
+
+
+def scene_image(c, b, d):
+    nsfw = nsfw_on(d.get('nsfw')); style = d.get('style') or 'anime'
+    tags, present = scene_prompt(c, b, nsfw)
+    if d.get('extra'): tags += ', ' + str(d['extra'])[:300]
+    pos = f"{QUALITY}, {'' if nsfw else 'sfw, '}{STYLE_TAGS.get(style, style)}, {tags}"
+    img = render(pos, neg_for(nsfw), 'cena', d.get('ckpt') or None)
+    c['msgs'].append({'role': 'image', 'text': '', 'image': img, 'who': present, 'prompt': pos})
+    return store.save_chat(c)
+
+
 def after_reply(cid):
     """trabalho de fundo depois de cada resposta: resumo e memória vetorial"""
     try:
-        c = store.chat(cid); b = store.bot(c['bot'])
+        c = store.chat(cid); b = chat_bot(c)
         if maybe_summarize(c, b): store.save_chat(c)
         mem_index(c, b)
     except Exception as e:
         print('pós-resposta:', e, file=sys.stderr)
 
 
-# ---------- rostos (v0.3): ComfyUI ----------
+# ---------- imagens: rostos, corpo inteiro e cenas (ComfyUI) ----------
 STYLE_TAGS = {
     'anime': 'anime coloring, clean lineart',
     'semi-realista': 'semi-realistic, detailed shading, soft lighting',
+    'realista': 'photorealistic, photo, realistic skin texture, natural lighting',
     'pintura': 'painterly, oil painting, brush strokes',
     'aquarela': 'watercolor, traditional media',
     'sombrio': 'dark fantasy, dramatic lighting, gothic',
@@ -155,30 +296,73 @@ STYLE_TAGS = {
 }
 NEG = ('lowres, bad anatomy, bad hands, extra digits, fewer digits, cropped, worst quality, low quality, signature, watermark, '
        'username, text, blurry, child, loli, shota, multiple views')
+NEG_SFW = ', nsfw, nude, naked, nipples, areola, genitals, explicit, sex, underwear'
+QUALITY = 'masterpiece, high score, great score, absurdres'
+FRAMES = {                                   # enquadramento → (tags, largura, altura)
+    'rosto': ('upper body, portrait, looking at viewer', 896, 1152),
+    'meio': ('cowboy shot, looking at viewer', 896, 1152),
+    'corpo': ('full body, standing', 832, 1216),
+    'cena': ('scenery, dynamic angle', 1216, 832),
+    # grupo: várias pessoas na mesma imagem (deitada, para caber todo mundo); g_q_* só com NSFW ligado
+    'g_retrato': ('upper body, side by side, looking at viewer', 1216, 832),
+    'g_corpo': ('full body, standing, side by side, looking at viewer', 1216, 832),
+    'g_abraco': ('hug, close together, arm around shoulder, smiling, upper body', 1216, 832),
+    'g_cena': ('interacting, wide shot, scenery, dynamic angle', 1216, 832),
+    'g_q_flerte': ('flirting, seductive smile, close together, blush, intimate, suggestive', 1216, 832),
+    'g_q_beijo': ('kiss, embrace, romantic, intimate, blush', 1216, 832),
+    'g_q_cama': ('on bed, lying together, lingerie, seductive, bedroom, intimate', 1216, 832),
+    'g_q_sexo': ('nsfw, sex, nude, explicit, bedroom, intimate', 1216, 832),
+}
+HOT_FRAMES = {k for k in FRAMES if k.startswith('g_q_')}
 
 
-def comfy_portrait(style, desc, seed=None):
+def nsfw_on(v=None):
+    return bool(store.config().get('img_nsfw')) if v is None else bool(v)
+
+
+def neg_for(nsfw):
+    return NEG + ('' if nsfw else NEG_SFW)
+
+
+def pos_for(style, desc, frame='rosto', nsfw=False):
+    tags = FRAMES.get(frame, FRAMES['rosto'])[0]
+    return f"{QUALITY}, {'' if nsfw else 'sfw, '}{tags}, {STYLE_TAGS.get(style, style)}, {desc}"
+
+
+def comfy_image(pos, neg, w=896, h=1152, seed=None, ckpt=None, regions=None):
+    """regions (grupo): um prompt por personagem, da esquerda para a direita; cada um vale numa faixa da imagem
+    (ConditioningSetArea), para o visual de um não passar para o outro"""
     cfg = store.config(); seed = seed if seed is not None else random.randint(1, 2 ** 31)
-    ckpt = cfg.get('comfy_ckpt') or (engine.comfy_ckpts() or [''])[0]
+    have = engine.comfy_ckpts()
+    ckpt = ckpt if ckpt in have else (cfg.get('comfy_ckpt') if cfg.get('comfy_ckpt') in have else (have or [''])[0])
     if not ckpt: raise RuntimeError('nenhum modelo de imagem na pasta checkpoints do ComfyUI (menu do modelo → Imagens)')
-    pos = f"masterpiece, high score, great score, absurdres, upper body, portrait, looking at viewer, {STYLE_TAGS.get(style, style)}, {desc}"
     flow = {
         '1': {'class_type': 'CheckpointLoaderSimple', 'inputs': {'ckpt_name': ckpt}},
         '2': {'class_type': 'CLIPTextEncode', 'inputs': {'text': pos, 'clip': ['1', 1]}},
-        '3': {'class_type': 'CLIPTextEncode', 'inputs': {'text': NEG, 'clip': ['1', 1]}},
-        '4': {'class_type': 'EmptyLatentImage', 'inputs': {'width': 896, 'height': 1152, 'batch_size': 1}},
+        '3': {'class_type': 'CLIPTextEncode', 'inputs': {'text': neg, 'clip': ['1', 1]}},
+        '4': {'class_type': 'EmptyLatentImage', 'inputs': {'width': w, 'height': h, 'batch_size': 1}},
         '5': {'class_type': 'KSampler', 'inputs': {'model': ['1', 0], 'positive': ['2', 0], 'negative': ['3', 0], 'latent_image': ['4', 0],
               'seed': seed, 'steps': 28, 'cfg': 5.0, 'sampler_name': 'euler_ancestral', 'scheduler': 'normal', 'denoise': 1.0}},
         '6': {'class_type': 'VAEDecode', 'inputs': {'samples': ['5', 0], 'vae': ['1', 2]}},
-        '7': {'class_type': 'SaveImage', 'inputs': {'images': ['6', 0], 'filename_prefix': 'dreemy'}},
+        '7': {'class_type': 'SaveImage', 'inputs': {'images': ['6', 0], 'filename_prefix': 'oniria'}},
     }
+    if regions:
+        n = len(regions); cur = ['2', 0]; sw = (w // n + 32) // 8 * 8          # faixas um pouco sobrepostas, para não cortar no meio
+        for i, rp in enumerate(regions):
+            a, b, c = f'r{i}t', f'r{i}a', f'r{i}c'
+            flow[a] = {'class_type': 'CLIPTextEncode', 'inputs': {'text': rp, 'clip': ['1', 1]}}
+            x = min(w - sw, max(0, i * w // n - 16)) // 8 * 8
+            flow[b] = {'class_type': 'ConditioningSetArea', 'inputs': {'conditioning': [a, 0], 'width': sw, 'height': h, 'x': x, 'y': 0, 'strength': 0.85}}
+            flow[c] = {'class_type': 'ConditioningCombine', 'inputs': {'conditioning_1': cur, 'conditioning_2': [b, 0]}}
+            cur = [c, 0]
+        flow['5']['inputs']['positive'] = cur
     req = urllib.request.Request(cfg['comfy_url'] + '/prompt', data=json.dumps({'prompt': flow}).encode(), headers={'Content-Type': 'application/json'})
     pid = json.load(urllib.request.urlopen(req, timeout=30))['prompt_id']
     for _ in range(600):
         time.sleep(1)
-        h = json.load(urllib.request.urlopen(cfg['comfy_url'] + '/history/' + pid, timeout=10))
-        if pid in h:
-            for node in h[pid]['outputs'].values():
+        h_ = json.load(urllib.request.urlopen(cfg['comfy_url'] + '/history/' + pid, timeout=10))
+        if pid in h_:
+            for node in h_[pid]['outputs'].values():
                 for im in node.get('images', []):
                     q = f"/view?filename={urllib.parse.quote(im['filename'])}&subfolder={urllib.parse.quote(im['subfolder'])}&type={im['type']}"
                     data = urllib.request.urlopen(cfg['comfy_url'] + q, timeout=30).read()
@@ -187,37 +371,40 @@ def comfy_portrait(style, desc, seed=None):
     raise RuntimeError('o ComfyUI demorou demais')
 
 
+def comfy_portrait(style, desc, seed=None):
+    return comfy_image(pos_for(style, desc, 'rosto', nsfw_on()), neg_for(nsfw_on()), seed=seed)
+
+
 IMG_LOCK = threading.Lock()
 
 
-def sd_ok():
-    try:
-        with urllib.request.urlopen(store.config()['sd_url'].rstrip('/') + '/sdapi/v1/sd-models', timeout=2) as r: return r.status == 200
-    except Exception: return False
-
-
-def sd_portrait(style, desc):
-    """Stable Diffusion WebUI (A1111, Forge, SD.Next…) aberto pelo usuário com --api"""
-    cfg = store.config()
-    if not sd_ok(): raise RuntimeError('o Stable Diffusion WebUI não respondeu em ' + cfg['sd_url'] + ' (abra-o com --api)')
-    body = {'prompt': f"masterpiece, best quality, upper body, portrait, looking at viewer, {STYLE_TAGS.get(style, style)}, {desc}", 'negative_prompt': NEG,
-            'width': 832, 'height': 1088, 'steps': 28, 'cfg_scale': 5.5, 'sampler_name': 'Euler a'}
-    req = urllib.request.Request(cfg['sd_url'].rstrip('/') + '/sdapi/v1/txt2img', data=json.dumps(body).encode(), headers={'Content-Type': 'application/json'})
-    img = json.load(urllib.request.urlopen(req, timeout=600))['images'][0]
-    return save_image(base64.b64decode(img.split(',', 1)[-1]), '.png')
-
-
-def make_portrait(style, desc):
-    """rosto pelo programa de imagens escolhido; o chat pausa durante a geração (os dois raramente cabem juntos na placa)"""
+def render(pos, neg, frame='rosto', ckpt=None, regions=None):
+    """uma imagem pelo programa escolhido. O chat e o gerador quase nunca cabem juntos na placa:
+    desliga o modelo, gera, desliga o ComfyUI e volta o modelo"""
     cfg = store.config(); be = cfg.get('img_backend') or ''
-    if be == 'comfy': return portrait_swap(style, desc)
-    if be != 'sd': raise RuntimeError('nenhum programa de imagens configurado (menu do modelo → Imagens); dá para enviar uma imagem pronta')
+    _, w, h = FRAMES.get(frame, FRAMES['rosto'])
+    if be != 'comfy': raise RuntimeError('nenhum programa de imagens configurado (menu do modelo → Imagens); dá para enviar uma imagem pronta')
     with IMG_LOCK:
-        had = llm_ok(cfg['llm_url']) and cfg.get('img_pause_chat', True)
+        if comfy_ok(): return comfy_image(pos, neg, w, h, ckpt=ckpt, regions=regions)
+        had = llm_ok(cfg['llm_url'])
         if had: engine.stop('llm')
-        try: return sd_portrait(style, desc)
+        started = False
+        try:
+            engine.start_comfy(); started = True
+            return comfy_image(pos, neg, w, h, ckpt=ckpt, regions=regions)
         finally:
+            if started: engine.stop('comfy')
             if had: threading.Thread(target=lambda: engine._safe(engine.start_llm), daemon=True).start()
+
+
+def make_portrait(style, desc, frame='rosto', nsfw=None, ckpt=None, regions=None):
+    """rosto / meio corpo / corpo inteiro de um personagem (ou do usuário)"""
+    nsfw = nsfw_on(nsfw)
+    if frame in HOT_FRAMES and not nsfw: raise ValueError('esse enquadramento só existe com NSFW ligado')
+    neg = neg_for(nsfw) + (', crowd, extra people, clone, twins, duplicate' if frame.startswith('g_') else '')   # grupo: só quem foi escolhido
+    ftags = FRAMES.get(frame, FRAMES['rosto'])[0]
+    regs = [f"{QUALITY}, {STYLE_TAGS.get(style, style)}, {ftags}, {str(r)[:600]}" for r in (regions or [])[:6] if str(r).strip()] if frame.startswith('g_') else None
+    return render(pos_for(style, desc, frame, nsfw), neg, frame, ckpt, regs if regs and len(regs) > 1 else None)
 
 
 EXPR_SET = [('neutro', 'neutral', 'neutral expression, closed mouth'), ('alegria', 'happy', 'smile, happy, open mouth'), ('tristeza', 'sad', 'sad, teary eyes, frown'),
@@ -226,15 +413,15 @@ EXPR_SET = [('neutro', 'neutral', 'neutral expression, closed mouth'), ('alegria
 
 def expression_set(style, desc):
     """gera o conjunto básico de expressões numa sessão só do gerador (o chat pausa uma vez)"""
-    en = store.config().get('lang') == 'en'; cfg = store.config(); be = cfg.get('img_backend') or ''
+    en = store.en(); cfg = store.config(); be = cfg.get('img_backend') or ''
     seed = random.randint(1, 2 ** 31); out = []
-    def one(tags): return comfy_portrait(style, f"{desc}, {tags}", seed) if be == 'comfy' else sd_portrait(style, f"{desc}, {tags}")
-    if be not in ('comfy', 'sd'): raise RuntimeError('nenhum programa de imagens configurado (menu do modelo → Imagens); dá para enviar uma imagem pronta')
+    def one(tags): return comfy_portrait(style, f"{desc}, {tags}", seed)   # segue a chave NSFW
+    if be != 'comfy': raise RuntimeError('nenhum programa de imagens configurado (menu do modelo → Imagens); dá para enviar uma imagem pronta')
     with IMG_LOCK:
         had = llm_ok(cfg['llm_url']); proc = None
         if had: engine.stop('llm')
         try:
-            if be == 'comfy' and not comfy_ok(): engine.start_comfy(); proc = True
+            if not comfy_ok(): engine.start_comfy(); proc = True
             for pt, en_, tags in EXPR_SET: out.append({'name': en_ if en else pt, 'image': one(tags), 'kind': 'emotion'})
         finally:
             if proc: engine.stop('comfy')
@@ -242,17 +429,15 @@ def expression_set(style, desc):
     return out
 
 
-def portrait_swap(style, desc):
-    """o chat e o ComfyUI quase nunca cabem juntos na placa: desliga o modelo, gera, desliga o ComfyUI e volta o modelo"""
-    with IMG_LOCK:
-        if comfy_ok(): return comfy_portrait(style, desc)
-        had_llm = llm_ok(store.config()['llm_url'])
-        engine.stop('llm')
-        try:
-            engine.start_comfy(); return comfy_portrait(style, desc)
-        finally:
-            engine.stop('comfy')
-            if had_llm: threading.Thread(target=lambda: engine._safe(engine.start_llm), daemon=True).start()
+SAMPLES = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'web', 'samples')
+
+
+def sample_of(ckpt):
+    """amostra de um modelo de imagem (web/samples/<nome>.jpg|png), para o menu"""
+    base = os.path.splitext(ckpt)[0]
+    for ext in ('.jpg', '.png', '.webp'):
+        if os.path.isfile(os.path.join(SAMPLES, base + ext)): return base + ext
+    return ''
 
 
 def save_image(data, ext):
@@ -268,7 +453,7 @@ def to_card(b):
                                               ('Papel', b['role']), ('Aparência', b['appearance']), ('Passado', b['background'])] if v)
     if b.get('description'): desc = (desc + '\n\n' + b['description']).strip()
     gs = b.get('greetings') or []
-    return {'spec': 'chara_card_v2', 'spec_version': '2.0', 'data': {
+    card = {'spec': 'chara_card_v2', 'spec_version': '2.0', 'data': {
         'name': b['name'], 'description': desc, 'personality': b['personality'], 'scenario': b['intro'],
         'first_mes': gs[0] if gs else '', 'alternate_greetings': gs[1:], 'mes_example': b['examples'],
         'creator_notes': b['short'], 'system_prompt': b['system_extra'], 'post_history_instructions': b.get('post') or b['note'],
@@ -277,6 +462,10 @@ def to_card(b):
         'extensions': {'dreemy_like': {k: b[k] for k in ('short', 'img_style', 'img_prompt', 'age', 'gender', 'identity', 'world', 'role', 'appearance',
                                                          'background', 'interaction', 'intro', 'game', 'modules', 'style', 'secrets', 'category', 'tags', 'facts',
                                                          'vars', 'cast', 'post', 'description') if k in b}}}}
+    if b.get('members'):        # grupo: a ficha de cada membro vai junto (sem as imagens, que são arquivos daqui; o prompt da imagem fica)
+        card['data']['extensions']['dreemy_like']['members'] = [{k: v for k, v in m.items() if k not in ('image', 'assets')} for m in b['members']]
+        card['data']['description'] = '\n\n'.join(f"{m['name']}\n" + prompt.sheet(m) for m in b['members']) + ('\n\n' + desc if desc else '')
+    return card
 
 
 # ---------- importar: personagens (PNG, JSON V2/V3, .charx) e históricos de conversa (RisuAI, SillyTavern) ----------
@@ -398,7 +587,8 @@ def from_card(card, res=None):
             except Exception: raw = None
             if not raw or len(b['assets']) >= 800: n_assets += bool(raw); continue
             ext_ = '.webp' if raw[8:12] == b'WEBP' else '.png' if raw[:4] == b'\x89PNG' else '.gif' if raw[:3] == b'GIF' else '.jpg'
-            b['assets'].append({'name': str(a.get('name') or 'img')[:60], 'image': save_image(raw, ext_), 'kind': 'emotion' if a.get('type') == 'emotion' else 'image'})
+            b['assets'].append({'name': re.sub(r'\.(png|jpe?g|webp|gif|avif)$', '', str(a.get('name') or 'img'), flags=re.I)[:60],   # "Minette_shower.png" → "Minette_shower"
+                                'image': save_image(raw, ext_), 'kind': 'emotion' if a.get('type') == 'emotion' else 'image'})
         if b['assets']: b['modules']['expr'] = True
         if n_assets: warn.append('assets:' + str(n_assets))
         if not b['image']:
@@ -509,7 +699,9 @@ def roll_text(text):
 INSP_FIELDS = [('name', 'Nome', 'Name'), ('age', 'Idade', 'Age'), ('gender', 'Gênero', 'Gender'), ('identity', 'Identidade', 'Identity'), ('world', 'Mundo', 'World'),
                ('role', 'Papel na história com o usuário', 'Role in the story with the user'), ('appearance', 'Aparência', 'Appearance'), ('personality', 'Personalidade', 'Personality'),
                ('background', 'Passado', 'Background'), ('interaction', 'Estilo de interação', 'Interaction style'), ('intro', 'Texto introdutório', 'Intro text'),
-               ('game', 'Regras especiais', 'Special rules'), ('short', 'Descrição curta', 'Short description'), ('category', 'Categoria', 'Category'), ('tags', 'Tags', 'Tags')]
+               ('game', 'Regras especiais', 'Special rules'), ('short', 'Descrição curta', 'Short description'), ('category', 'Categoria', 'Category'), ('tags', 'Tags', 'Tags'),
+               ('description', 'Descrição livre', 'Free description'), ('group_of', 'Faz parte do grupo', 'Part of the group'), ('others', 'Outros personagens do grupo', 'Other characters in the group'),
+               ('members', 'Personagens do grupo', 'Characters in the group')]
 INSP_ASK = {
     'name': ('só um nome próprio para o personagem (nome e, se fizer sentido, sobrenome)', 'only a proper name for the character (first name and, if it fits, a surname)'),
     'age': ('só a idade, um número (adulto)', 'only the age, a number (adult)'),
@@ -525,13 +717,18 @@ INSP_ASK = {
     'game': ('regras especiais da história: uma mecânica de RP que torna a conversa interessante (como o personagem reage às escolhas de {{user}}, segredos, níveis, provas), em 2–4 frases', "special story rules: a roleplay mechanic that makes the chat interesting (how the character reacts to {{user}}'s choices, secrets, levels, tests), in 2–4 sentences"),
     'short': ('uma descrição curta e chamativa para o card, em 1 frase', 'a short, catchy card description, in 1 sentence'),
     'examples': ('3 exemplos curtos de diálogo no formato "{{user}}: …" e "{{char}}: …", mostrando o jeito de falar', '3 short dialogue examples in the format "{{user}}: …" and "{{char}}: …", showing how they talk'),
+    'group_name': ('só um nome curto e marcante para este grupo de personagens ou para a história deles (ex.: As irmãs Valcourt, Os Corvos de Aelvaran), sem explicação', 'only a short, striking name for this group of characters or their story (e.g. The Valcourt Sisters, The Ravens of Aelvaran), no explanation'),
+    'description': ('uma descrição livre do personagem e da história, como num cartão de personagem: quem é, o que quer e em que situação {{user}} entra, em 1–2 parágrafos', "a free description of the character and the story, like a character card: who they are, what they want and the situation {{user}} walks into, in 1–2 paragraphs"),
+    'post': ('uma instrução curta (1 frase, no imperativo) para valer no fim de toda resposta e manter o tom ou um formato fixo da história (ex.: termine sempre com uma linha de status)', "a short instruction (1 sentence, imperative) applied at the end of every reply to keep the tone or a fixed format of the story (e.g. always end with a status line)"),
+    'note': ('um lembrete curto (1–2 frases) sobre o jeito do personagem, para o modelo não esquecer em conversas longas', "a short reminder (1–2 sentences) about the character's manner, so the model doesn't forget it in long chats"),
+    'system_extra': ('instruções extras de narração para o modelo (ritmo, nível de detalhe, o que evitar), em 2–3 frases no imperativo', 'extra narration instructions for the model (pacing, level of detail, what to avoid), in 2–3 imperative sentences'),
     'img_prompt': ('tags de imagem em INGLÊS no estilo Danbooru/Stable Diffusion para um retrato do personagem, separadas por vírgula (ex.: 1girl, adult woman, long black hair, grey eyes, victorian dress); só tags, sem frases', 'image tags in ENGLISH, Danbooru/Stable Diffusion style, for a portrait of the character, comma separated (e.g.: 1girl, adult woman, long black hair, grey eyes, victorian dress); tags only, no sentences'),
 }
 
 
 def inspire(field, b):
     if field not in INSP_ASK: raise ValueError('campo inválido')
-    en = store.config().get('lang') == 'en'; i = 1 if en else 0
+    en = store.en(); i = 1 if en else 0
     known = [f"- {(en_l if en else pt_l)}: {', '.join(b[k]) if isinstance(b.get(k), list) else b.get(k)}" for k, pt_l, en_l in INSP_FIELDS
              if k != field and b.get(k) and str(b.get(k)).strip()]
     gs = [g for g in (b.get('greetings') or []) if str(g).strip()]
@@ -540,7 +737,7 @@ def inspire(field, b):
     sysm = ('Você ajuda a criar personagens para roleplay de ficção (adultos, sem limites de tema). Responda só com o conteúdo pedido, sem título, sem rótulo, '
             'sem aspas em volta e sem comentários. Escreva em português do Brasil, a não ser que o pedido diga outra língua. Seja coerente com tudo o que já existe na ficha '
             'e criativo no que falta.') if not en else            ('You help create characters for fiction roleplay (adults, no topic limits). Reply only with the requested content: no title, no label, no surrounding quotes '
-            'and no comments. Write in English unless the request says otherwise. Stay consistent with everything already in the sheet and be creative with what is missing.')
+            f'and no comments. Write in {prompt.lang_name()} unless the request says otherwise. Stay consistent with everything already in the sheet and be creative with what is missing.')
     ask = INSP_ASK[field][i]
     head = 'Ficha até agora:' if not en else 'Sheet so far:'
     empty = '(vazia: invente um personagem original)' if not en else '(empty: invent an original character)'
@@ -553,28 +750,102 @@ def inspire(field, b):
     out = re.sub(r'^\s*(\*\*)?[^\n:]{1,30}:\s*(\*\*)?\s*(?=\S)', '', out) if field not in ('examples', 'greeting') else out   # tira "Passado:" se o modelo puser rótulo
     if field in ('name', 'age', 'short', 'identity', 'role') and len(out) > 2 and out[0] in '"“' and out[-1] in '"”': out = out[1:-1]
     if field == 'age': out = (re.findall(r'\d+', out) or [''])[0]
-    if field == 'name': out = out.split('\n')[0].strip(' .')
+    if field in ('name', 'group_name'): out = out.split('\n')[0].strip(' .')
+    if field == 'img_prompt':                                  # tags que o gerador conhece (o modelo às vezes escreve 1man / 1woman)
+        out = re.sub(r'\b1\s*(man|male)\b', '1boy', re.sub(r'\b1\s*(woman|female)\b', '1girl', out, flags=re.I), flags=re.I)
     return out.strip()
 
 
+# ---------- ✨ nas listas: variáveis, elenco, histórias, fatos, segredos e catálogo (o modelo responde em JSON) ----------
+LIST_ASK = {
+    'vars': ('3 a 5 variáveis de jogo que façam sentido para esta história (ex.: Vida, Dinheiro, Dia, Suspeita). JSON: {"items": [{"label": "Nome visível", "key": "chave_sem_espaco", "default": valor inicial, "min": número ou null, "max": número ou null}]}',
+             '3 to 5 game variables that fit this story (e.g. Health, Money, Day, Suspicion). JSON: {"items": [{"label": "Visible name", "key": "key_without_spaces", "default": initial value, "min": number or null, "max": number or null}]}'),
+    'cast': ('2 a 4 personagens secundários que aparecem na história. JSON: {"items": [{"name": "Nome", "desc": "quem é, em 1 frase"}]}',
+             '2 to 4 side characters who appear in the story. JSON: {"items": [{"name": "Name", "desc": "who they are, in 1 sentence"}]}'),
+    'lore': ('3 a 5 entradas de mundo (lugares, facções, objetos, pessoas) que o personagem conhece. JSON: {"items": [{"keys": ["palavra-chave", "outra"], "text": "o que o personagem sabe sobre isso, em 1–3 frases"}]}',
+             '3 to 5 world entries (places, factions, objects, people) the character knows. JSON: {"items": [{"keys": ["keyword", "another"], "text": "what the character knows about it, in 1–3 sentences"}]}'),
+    'facts': ('3 a 5 fatos curtos que o personagem nunca esquece (sobre si, sobre {{user}} ou sobre o mundo). JSON: {"items": ["fato", "fato"]}',
+              '3 to 5 short facts the character never forgets (about themselves, {{user}} or the world). JSON: {"items": ["fact", "fact"]}'),
+    'secrets': ('3 segredos do personagem, do mais leve (nível 1) ao mais pesado (nível 5). JSON: {"items": [{"text": "o segredo", "level": 1}]}',
+                "3 of the character's secrets, from the lightest (level 1) to the heaviest (level 5). JSON: {\"items\": [{\"text\": \"the secret\", \"level\": 1}]}"),
+    'catalog': ('a categoria e de 4 a 8 tags que descrevem este personagem, escolhidas SÓ das listas abaixo (copie o texto exato). JSON: {"category": "uma categoria", "tags": ["tag", "tag"]}',
+                'the category and 4 to 8 tags that describe this character, picked ONLY from the lists below (copy the exact text). JSON: {"category": "one category", "tags": ["tag", "tag"]}'),
+}
+
+
+def inspire_list(field, b, options=None):
+    if field not in LIST_ASK: raise ValueError('campo inválido')
+    en = store.en(); i = 1 if en else 0
+    known = [f"- {(en_l if en else pt_l)}: {', '.join(map(str, b[k])) if isinstance(b.get(k), list) else b.get(k)}" for k, pt_l, en_l in INSP_FIELDS if b.get(k) and str(b.get(k)).strip()]
+    sysm = ('Você ajuda a criar personagens para roleplay de ficção (adultos, sem limites de tema). Responda só com JSON válido, sem comentários. '
+            'Escreva os textos em português do Brasil. Seja coerente com a ficha e criativo.') if not en else \
+           ('You help create characters for fiction roleplay (adults, no topic limits). Reply only with valid JSON, no comments. '
+            f'Write the texts in {prompt.lang_name()}. Stay consistent with the sheet and be creative.')
+    user = ('Ficha:\n' if not en else 'Sheet:\n') + ('\n'.join(known) or '-') + '\n\n' + ('Crie ' if not en else 'Create ') + LIST_ASK[field][i]
+    if field == 'catalog' and options:
+        user += ('\n\nCategorias: ' if not en else '\n\nCategories: ') + ', '.join(map(str, options.get('cats') or [])) + \
+                '\nTags: ' + ', '.join(map(str, options.get('tags') or []))
+    have = b.get(field) if isinstance(b.get(field), list) else []
+    if have and field != 'catalog':
+        user += ('\nJá existem (não repita): ' if not en else '\nAlready there (do not repeat): ') + json.dumps(have, ensure_ascii=False)[:1500]
+    out = complete([{'role': 'system', 'content': sysm}, {'role': 'user', 'content': user}], 900, 0.5 if field == 'catalog' else 0.9)
+    j = json.loads(re.search(r'\{[\s\S]*\}', out).group(0))
+    if field == 'catalog':
+        cats = [str(x) for x in (options or {}).get('cats') or []]; tags = [str(x) for x in (options or {}).get('tags') or []]
+        low = {x.lower(): x for x in tags}
+        cat = next((c for c in cats if c.lower() == str(j.get('category', '')).strip().lower()), '')
+        return {'category': cat, 'tags': [low[t.strip().lower()] for t in j.get('tags') or [] if isinstance(t, str) and t.strip().lower() in low][:8]}
+    return {'items': [x for x in j.get('items') or [] if x][:8]}
+
+
 # ---------- bots de exemplo: na primeira vez, no idioma da interface ----------
+def from_png_card(t):
+    """personagem a partir dos blocos de texto de um cartão PNG, com as imagens embutidas (chara-ext-asset_, padrão V3)"""
+    card = json.loads(base64.b64decode(t.get('ccv3') or t['chara']).decode('utf-8'))
+    def res(uri, ext):
+        if uri.startswith('__asset:'):
+            n = uri.split(':', 1)[1]; v = t.get('chara-ext-asset_:' + n) or t.get('chara-ext-asset_' + n)
+            return base64.b64decode(v) if v else None
+        if uri.startswith('data:') and ',' in uri: return base64.b64decode(uri.split(',', 1)[1])
+        return None
+    return from_card(card, res)
+
+
 def import_examples(lang):
     cfg = store.config()
     if cfg.get('examples_done') or store.bots(): return
     store.set_config({'examples_done': True})
-    ex = os.path.join(R, 'exemplos', 'en' if lang == 'en' else 'pt')
+    ex = os.path.join(R, 'exemplos', 'pt' if (lang or store.lang()) == 'pt' else 'en')
     for f in sorted(os.listdir(ex)) if os.path.isdir(ex) else []:
+        if f == 'grupo.json': continue
         try:
             raw = open(os.path.join(ex, f), 'rb').read()
             if f.endswith('.png'):
-                b = from_card(json.loads(base64.b64decode(png_text_chunks(raw)['chara']).decode('utf-8'))); b['image'] = save_image(raw, '.png')
+                b = from_png_card(png_text_chunks(raw)); b['image'] = save_image(raw, '.png')
             else: b = from_card(json.loads(raw))
             store.save_bot(b)
         except Exception as e: print('exemplo', f, e, file=sys.stderr)
+    default_group(lang)
+
+
+def default_group(lang=None):
+    """grupo padrão (exemplos/<língua>/grupo.json): cópias de personagens padrão, cada um com o papel que tem no grupo.
+    Uma vez só; quem já tinha os exemplos ganha o grupo na próxima abertura"""
+    if store.config().get('default_group_done'): return
+    store.set_config({'default_group_done': True})
+    ex = os.path.join(R, 'exemplos', 'pt' if (lang or store.lang()) == 'pt' else 'en')
+    try:
+        g = json.load(open(os.path.join(ex, 'grupo.json'), encoding='utf-8')); mem = []
+        for f in g['files']:
+            raw = open(os.path.join(ex, f), 'rb').read()
+            m = from_png_card(png_text_chunks(raw)); m['image'] = save_image(raw, '.png')
+            m.update(g['members'].get(m['name']) or {}); mem.append(dict(m, mid=''))
+        store.save_bot(dict(g['group'], members=mem, image=mem[0]['image']))
+    except Exception as e: print('grupo padrão:', e, file=sys.stderr)
 
 
 # ---------- mensagens de erro em inglês (a interface traduz o resto) ----------
-ERR_EN = [('conversa não existe', 'chat not found'), ('não encontrado', 'not found'), ('não existe', 'does not exist'), ('o bot precisa de um rosto PNG', 'the bot needs a PNG portrait'),
+ERR_EN = [('conversa não existe', 'chat not found'), ('não encontrado', 'not found'), ('não existe', 'does not exist'), ('o personagem precisa de um rosto PNG', 'the character needs a PNG portrait'),
           ('o modelo demorou demais para carregar', 'the model took too long to load'), ('O modelo está desligado', 'The model is off'), ('serviço desligado: ', 'service is off: '),
           ('o modelo fechou ao carregar (veja logs/llm.log; pouca memória de vídeo? tente um modelo menor)', 'the model crashed while loading (see logs/llm.log; not enough VRAM? try a smaller model)'),
           ('ComfyUI não configurado (menu do modelo → Imagens)', 'ComfyUI is not set up (model menu → Images)'), ('falta o llama.cpp (configure ou baixe na tela inicial)', 'llama.cpp is missing (set it up or download it on the start screen)'),
@@ -582,19 +853,19 @@ ERR_EN = [('conversa não existe', 'chat not found'), ('não encontrado', 'not f
           ('não achei o llama.cpp para este sistema', 'could not find llama.cpp for this system'), ('nenhum modelo de imagem na pasta checkpoints do ComfyUI (menu do modelo → Imagens)', 'no image model in ComfyUI checkpoints (model menu → Images)'),
           ('o ComfyUI demorou demais para abrir', 'ComfyUI took too long to start'), ('o ComfyUI demorou demais', 'ComfyUI took too long'), ('o ComfyUI fechou ao abrir (veja logs/comfy.log)', 'ComfyUI crashed on start (see logs/comfy.log)'),
           ('o ComfyUI terminou sem imagem', 'ComfyUI finished without an image'), ('o pacote não tem llama-server', 'the package has no llama-server'), ('arquivo não encontrado', 'file not found'),
-          ('Bot não existe', 'Bot not found'), ('escolha antes a pasta do ComfyUI', 'choose the ComfyUI folder first'), ('essa pasta não tem o main.py do ComfyUI', "this folder doesn't have ComfyUI's main.py"),
-          ('id inválido', 'invalid id'), ('O bot precisa de nome', 'The bot needs a name'), ('o ComfyUI só enxerga imagens na pasta models/checkpoints dele: escolha "Mover"', 'ComfyUI only sees images in its models/checkpoints folder: choose "Move"'),
-          ('o modelo precisa ser um arquivo .gguf', 'the model must be a .gguf file'), ('tipo inválido', 'invalid type'), ('campo inválido', 'invalid field'),
+          ('Personagem não existe', 'Character not found'), ('escolha antes a pasta do ComfyUI', 'choose the ComfyUI folder first'), ('essa pasta não tem o main.py do ComfyUI', "this folder doesn't have ComfyUI's main.py"),
+          ('id inválido', 'invalid id'), ('O personagem precisa de nome', 'The character needs a name'), ('o ComfyUI só enxerga imagens na pasta models/checkpoints dele: escolha "Mover"', 'ComfyUI only sees images in its models/checkpoints folder: choose "Move"'),
+          ('o modelo precisa ser um arquivo .gguf', 'the model must be a .gguf file'), ('tipo inválido', 'invalid type'), ('campo inválido', 'invalid field'), ('escolha pelo menos 2 personagens', 'pick at least 2 characters'),
           ('a pasta tem mudanças locais no código (pasta de desenvolvimento?); atualize com git', 'the folder has local code changes (development copy?); update with git'),
           ('git pull falhou: ', 'git pull failed: '),
           ('Formato não reconhecido: o arquivo não é um personagem (cartão .png, .json V2/V3 ou .charx) nem um histórico de conversas (RisuAI ou SillyTavern).', 'Unrecognized format: the file is neither a character (.png card, V2/V3 .json or .charx) nor a chat history (RisuAI or SillyTavern).'),
           ('Essa imagem não tem ficha de personagem dentro (não é um cartão).', 'This image has no character sheet inside (it is not a card).'), ('Importação expirou; escolha o arquivo de novo.', 'Import expired; choose the file again.'), ('o pacote baixado não parece ser o Oniria', "the downloaded package doesn't look like Oniria"),
-          ('o Stable Diffusion WebUI não respondeu em', 'Stable Diffusion WebUI did not answer at'), ('(abra-o com --api)', '(start it with --api)'),
+
           ('nenhum programa de imagens configurado (menu do modelo → Imagens); dá para enviar uma imagem pronta', 'no image program set up (model menu → Images); you can upload a ready-made image instead')]
 
 
 def tr(msg):
-    if store.config().get('lang') != 'en' or not isinstance(msg, str): return msg
+    if not store.en() or not isinstance(msg, str): return msg
     for pt, en in sorted(ERR_EN, key=lambda x: -len(x[0])): msg = msg.replace(pt, en)
     return msg
 
@@ -629,13 +900,26 @@ class H(BaseHTTPRequestHandler):
         raw = self.body()
         return json.loads(raw or b'{}')
 
+    def foreign(self, write=False):
+        """pedido de fora da própria página: Host que não é este servidor (DNS rebinding) ou, em POST/DELETE, Origin de outro site
+        (um site aberto em outra aba poderia mudar a config e escolher o programa que roda). Recusa com 403"""
+        ok = {f'127.0.0.1:{PORT}', f'localhost:{PORT}'}
+        o = self.headers.get('Origin')
+        bad = (self.headers.get('Host') or '') not in ok or (write and o is not None and o.split('://', 1)[-1] not in ok)
+        if bad: self.close_connection = True                     # o corpo do pedido não é lido: a conexão não serve para o próximo
+        return bad
+
     def do_GET(self):
         u = urlparse(self.path); p = u.path; q = parse_qs(u.query)
+        if self.foreign(): return self.send_json({'error': 'origem não permitida'}, 403)
         try:
-            if p == '/' or p == '/index.html': return self.send_file(os.path.join(WEB, 'index.html'))
+            NC = {'Cache-Control': 'no-cache'}                   # página e scripts sempre conferidos: depois de atualizar, nada velho fica no navegador
+            if p == '/' or p == '/index.html': return self.send_file(os.path.join(WEB, 'index.html'), extra=NC)
             if p.startswith('/web/'):
                 f = os.path.normpath(os.path.join(WEB, p[5:]))
-                return self.send_file(f) if f.startswith(WEB) else self.send_json({'error': 'não'}, 403)
+                return self.send_file(f, extra=NC) if f.startswith(WEB) else self.send_json({'error': 'não'}, 403)
+            if p.startswith('/sample/'):
+                return self.send_file(os.path.join(SAMPLES, os.path.basename(urllib.parse.unquote(p[8:]))))
             if p.startswith('/img/'):
                 name = os.path.basename(p[5:]); return self.send_file(os.path.join(store.D, 'images', name))
             if p == '/api/loading': return self.send_json(loading_info())
@@ -644,14 +928,21 @@ class H(BaseHTTPRequestHandler):
                 try: return self.send_json(updater.check())
                 except Exception as e: return self.send_json({'current': updater.current(), 'newer': False, 'offline': str(e)})
             if p == '/api/setup': return self.send_json(setup_info())
-            if p == '/api/models': return self.send_json({'models': model_list(), 'dir': engine.models_dir(), 'comfy_dir': store.config().get('comfy_dir', ''),
-                                                          'img_backend': store.config().get('img_backend', ''), 'sd_url': store.config().get('sd_url', ''),
-                                                          'ckpts': engine.comfy_ckpts(), 'ckpt': store.config().get('comfy_ckpt', '')})
+            if p == '/api/models':
+                cfg = store.config(); lg = store.lang(); ms = model_list(); ck = engine.comfy_ckpts()
+                for x in ms:
+                    x['info'] = modelinfo.info(x['name'], x['kind'], lg)
+                    try: x['gb'] = round(os.path.getsize(x['path']) / 1e9, 1)
+                    except OSError: x['gb'] = 0
+                return self.send_json({'models': ms, 'dir': engine.models_dir(), 'comfy_dir': cfg.get('comfy_dir', ''),
+                                       'img_backend': cfg.get('img_backend', ''), 'nsfw': bool(cfg.get('img_nsfw')),
+                                       'ckpts': ck, 'ckpt': cfg.get('comfy_ckpt', ''), 'ckpt_info': {c: modelinfo.info(c, 'img', lg) for c in ck},
+                                       'samples': {c: s_ for c in ck for s_ in [sample_of(c)] if s_}})
             if p == '/api/files': return self.send_json(engine.list_dir(q.get('dir', [''])[0], [x for x in q.get('ext', [''])[0].split(',') if x]))
             if p == '/api/status':
                 cfg = store.config()
-                return self.send_json({'llm': llm_ok(cfg['llm_url']), 'emb': llm_ok(cfg['emb_url']), 'comfy': (comfy_ok() if cfg.get('img_backend') == 'comfy' else sd_ok() if cfg.get('img_backend') == 'sd' else False), 'img_backend': cfg.get('img_backend') or '', 'model': os.path.basename(cfg['model'] or ''),
-                                       'loading': LOAD['phase'] == 'loading', 'has_comfy': bool(cfg.get('img_backend'))})
+                return self.send_json({'llm': llm_ok(cfg['llm_url']), 'emb': llm_ok(cfg['emb_url']), 'comfy': comfy_ok() if cfg.get('img_backend') == 'comfy' else False, 'img_backend': cfg.get('img_backend') or '', 'model': os.path.basename(cfg['model'] or ''),
+                                       'loading': LOAD['phase'] == 'loading', 'has_comfy': bool(cfg.get('img_backend')), 'nsfw': nsfw_on()})
             if p == '/api/config': return self.send_json(store.config())
             if p == '/api/user': return self.send_json(store.user())
             if p == '/api/bots': import_examples(q.get('lang', [''])[0]); return self.send_json(store.bots())
@@ -663,14 +954,15 @@ class H(BaseHTTPRequestHandler):
                 self.send_header('Content-Length', str(len(data))); self.end_headers(); self.wfile.write(data); return
             if p.startswith('/api/bots/') and p.endswith('/card.png'):
                 b = store.bot(p.split('/')[3])
-                if not b or not b.get('image', '').endswith('.png'): return self.send_json({'error': 'o bot precisa de um rosto PNG'}, 400)
+                if not b or not b.get('image', '').endswith('.png'): return self.send_json({'error': 'o personagem precisa de um rosto PNG'}, 400)
                 with open(os.path.join(store.D, 'images', b['image']), 'rb') as f: png = f.read()
                 data = png_with_card(png, to_card(b), bot_assets(b)); fn = re.sub(r'[^\w.-]+', '_', b['name']) + '.png'
                 self.send_response(200); self.send_header('Content-Type', 'image/png'); self.send_header('Content-Disposition', f'attachment; filename="{fn}"')
                 self.send_header('Content-Length', str(len(data))); self.end_headers(); self.wfile.write(data); return
             if p.startswith('/api/bots/'):
                 b = store.bot(p.split('/')[3]); return self.send_json(b) if b else self.send_json({'error': 'não existe'}, 404)
-            if p == '/api/chats': return self.send_json(store.chats(q.get('bot', [None])[0]))
+            if p == '/api/chats':
+                return self.send_json(store.chats(q.get('bot', [None])[0]))
             if p.startswith('/api/chats/'):
                 c = store.chat(p.split('/')[3]); return self.send_json(c) if c else self.send_json({'error': 'não existe'}, 404)
             return self.send_json({'error': 'não encontrado'}, 404)
@@ -679,6 +971,7 @@ class H(BaseHTTPRequestHandler):
 
     def do_DELETE(self):
         p = urlparse(self.path).path
+        if self.foreign(True): return self.send_json({'error': 'origem não permitida'}, 403)
         try:
             if p.startswith('/api/bots/'): store.delete_bot(p.split('/')[3]); return self.send_json({'ok': True})
             if p.startswith('/api/chats/'): store.delete_chat(p.split('/')[3]); return self.send_json({'ok': True})
@@ -688,26 +981,29 @@ class H(BaseHTTPRequestHandler):
 
     def do_POST(self):
         p = urlparse(self.path).path
+        if self.foreign(True): return self.send_json({'error': 'origem não permitida'}, 403)
         try:
             if p == '/api/config': return self.send_json(store.set_config(self.jbody()))
             if p == '/api/model':                                # troca o modelo (a página mostra a tela de loading)
                 d = self.jbody(); name = d.get('model')
                 if d.get('kind') == 'emb':
                     store.set_config({'emb_model': name}); threading.Thread(target=engine.start_emb, daemon=True).start(); return self.send_json(store.config())
+                engine.LOAD.update(t0=time.time(), error='', phase='loading')    # já conta como carregando enquanto o anterior desliga (senão a página oferece "Ligar o modelo")
                 store.set_config({'model': name}); threading.Thread(target=lambda: engine._safe(engine.start_llm), daemon=True).start(); time.sleep(0.3)
                 return self.send_json(store.config())
             if p == '/api/use':                                  # escolha pelo '+'
                 d = self.jbody(); res = engine.use_file(d['kind'], d['path'], bool(d.get('move')))
                 if d['kind'] == 'comfy_dir': store.set_config({'img_backend': 'comfy'})
-                if d['kind'] == 'model': threading.Thread(target=lambda: engine._safe(engine.start_llm), daemon=True).start()
+                if d['kind'] == 'model': engine.LOAD.update(t0=time.time(), error='', phase='loading'); threading.Thread(target=lambda: engine._safe(engine.start_llm), daemon=True).start()
                 if d['kind'] == 'emb': threading.Thread(target=engine.start_emb, daemon=True).start()
                 return self.send_json(res)
             if p == '/api/inspire':
-                d = self.jbody(); return self.send_json({'text': inspire(d.get('field', ''), d.get('bot') or {})})
+                d = self.jbody(); f = d.get('field', '')
+                if f in LIST_ASK: return self.send_json(inspire_list(f, d.get('bot') or {}, d.get('options')))
+                return self.send_json({'text': inspire(f, d.get('bot') or {})})
             if p == '/api/ckpt': store.set_config({'comfy_ckpt': self.jbody().get('name', '')}); return self.send_json({'ok': True})
             if p == '/api/imgbackend':
-                d = self.jbody(); patch = {'img_backend': d.get('backend', '') if d.get('backend') in ('', 'comfy', 'sd') else ''}
-                if d.get('sd_url'): patch['sd_url'] = str(d['sd_url']).strip()
+                d = self.jbody(); patch = {'img_backend': 'comfy' if d.get('backend') == 'comfy' else ''}
                 return self.send_json(store.set_config(patch))
             if p == '/api/download':
                 d = self.jbody()
@@ -728,6 +1024,12 @@ class H(BaseHTTPRequestHandler):
             if p == '/api/user': return self.send_json(store.set_user(self.jbody()))
             if p == '/api/bots': return self.send_json(store.save_bot(self.jbody()))
             if re.fullmatch(r'/api/bots/[a-z0-9_-]+', p): return self.send_json(store.save_bot(self.jbody(), p.split('/')[3]))
+            if p == '/api/groups': return self.send_json(group_from(self.jbody().get('bots') or []))
+            m = re.fullmatch(r'/api/bots/([a-z0-9_-]+)/members/([a-z0-9]+)/copy', p)
+            if m:
+                g = store.bot(m.group(1))
+                if not g: return self.send_json({'error': 'Personagem não existe'}, 404)
+                return self.send_json(member_out(g, m.group(2)))
             if p == '/api/import':
                 raw = self.body(); fname = urllib.parse.unquote(self.headers.get('X-Filename') or '')
                 bad = 'Formato não reconhecido: o arquivo não é um personagem (cartão .png, .json V2/V3 ou .charx) nem um histórico de conversas (RisuAI ou SillyTavern).'
@@ -736,14 +1038,7 @@ class H(BaseHTTPRequestHandler):
                     if raw[:8] == b'\x89PNG\r\n\x1a\n':
                         t = png_text_chunks(raw)
                         if not (t.get('ccv3') or t.get('chara')): return self.send_json({'error': 'Essa imagem não tem ficha de personagem dentro (não é um cartão).'}, 400)
-                        card = json.loads(base64.b64decode(t.get('ccv3') or t['chara']).decode('utf-8'))
-                        def res(uri, ext, t=t):
-                            if uri.startswith('__asset:'):
-                                n = uri.split(':', 1)[1]; v = t.get('chara-ext-asset_:' + n) or t.get('chara-ext-asset_' + n)
-                                return base64.b64decode(v) if v else None
-                            if uri.startswith('data:') and ',' in uri: return base64.b64decode(uri.split(',', 1)[1])
-                            return None
-                        b = from_card(card, res); b['image'] = save_image(raw, '.png')
+                        b = from_png_card(t); b['image'] = save_image(raw, '.png')
                     elif b'PK\x03\x04' in raw[:4] or (raw[:2] == b'\xff\xd8' and b'PK\x03\x04' in raw):   # .charx (às vezes dentro de um JPEG, como no RisuAI Realm)
                         raw = raw[raw.find(b'PK\x03\x04'):]
                         card, img = card_from_charx(raw); z = card.pop('_zip')
@@ -781,10 +1076,12 @@ class H(BaseHTTPRequestHandler):
             if p == '/api/expressions':
                 d = self.jbody(); return self.send_json({'assets': expression_set(d.get('style', 'anime'), d.get('prompt', ''))})
             if p == '/api/portrait':
-                d = self.jbody(); return self.send_json({'image': make_portrait(d.get('style', 'anime'), d.get('prompt', ''))})
+                d = self.jbody(); return self.send_json({'image': make_portrait(d.get('style', 'anime'), d.get('prompt', ''), d.get('frame') or 'rosto',
+                                                                                 d.get('nsfw'), d.get('ckpt') or None, d.get('regions'))})
             if p == '/api/chats':
-                d = self.jbody(); g = d.get('greeting'); return self.send_json(store.new_chat(d['bot'], d.get('persona'), g if isinstance(g, int) else None))
-            m = re.fullmatch(r'/api/chats/([a-z0-9_-]+)/(send|regen|continue|edit|cut|persona|facts|state)', p)
+                d = self.jbody(); g = d.get('greeting')
+                return self.send_json(store.new_chat(d['bot'], d.get('persona'), g if isinstance(g, int) else None))
+            m = re.fullmatch(r'/api/chats/([a-z0-9_-]+)/(send|regen|continue|edit|cut|persona|facts|state|scene)', p)
             if m: return self.chat_action(m.group(1), m.group(2))
         except (ValueError, KeyError) as e:
             return self.send_json({'error': str(e)}, 400)
@@ -797,7 +1094,9 @@ class H(BaseHTTPRequestHandler):
     def chat_action(self, cid, act):
         c = store.chat(cid)
         if not c: return self.send_json({'error': 'conversa não existe'}, 404)
-        b = store.bot(c['bot']); d = self.jbody()
+        b = chat_bot(c); d = self.jbody()
+        if not b: return self.send_json({'error': 'Personagem não existe'}, 404)
+        if act == 'scene': return self.send_json(scene_image(c, b, d))
         if act == 'edit':
             i = int(d['i']); c['msgs'][i]['text'] = str(d['text']); return self.send_json(store.save_chat(c))
         if act == 'cut':                                          # apaga dali para baixo
@@ -805,7 +1104,7 @@ class H(BaseHTTPRequestHandler):
             m = store.mem(cid); m['chunks'] = [x for x in m['chunks'] if x['z'] <= len(c['msgs'])]; m['upto'] = min(m.get('upto', 0), len(c['msgs'])); store.save_mem(cid, m)
             return self.send_json(store.save_chat(c))
         if act == 'persona':                                     # "Você" só desta conversa (o padrão fica em /api/user)
-            keys = ('name', 'gender', 'age', 'relation', 'about', 'image')
+            keys = ('name', 'gender', 'age', 'relation', 'appearance', 'about', 'image', 'img_prompt')
             c['persona'].update({k: str(v)[:2000] for k, v in d.items() if k in keys}); return self.send_json(store.save_chat(c))
         if act == 'facts':
             c['facts'] = [str(x)[:500] for x in d.get('facts', []) if str(x).strip()][:40]; return self.send_json(store.save_chat(c))
@@ -825,14 +1124,15 @@ class H(BaseHTTPRequestHandler):
                 if last.get('aff'): st['affinity'] = st.get('affinity', 0) - last['aff']
                 for nm, v in (last.get('aff_by') or {}).items(): st.setdefault('aff_by', {})[nm] = st['aff_by'].get(nm, 0) - v
                 for k, (old, _new) in (last.get('vars') or {}).items(): st.setdefault('vars', {})[k] = old
-        return self.stream_reply(c, b, cont=(act == 'continue'))
+        focus = str(d.get('focus') or '')[:60] if b.get('_members') else ''
+        return self.stream_reply(c, b, cont=(act == 'continue'), focus=focus)
 
-    def stream_reply(self, c, b, cont=False):
+    def stream_reply(self, c, b, cont=False, focus=''):
         cfg = store.config()
         recalled = []
         try: recalled = mem_recall(c)
         except Exception as e: print('lembrança falhou:', e, file=sys.stderr)
-        msgs, info = prompt.build(b, c, cfg, recalled)
+        msgs, info = prompt.build(b, c, cfg, recalled, focus)
         if cont and msgs[-1]['role'] == 'assistant':
             msgs.append({'role': 'user', 'content': '(continue de onde parou, sem repetir)'})
         body = dict(sampling(cfg), messages=msgs, max_tokens=cfg['max_tokens'], stream=True)
@@ -898,6 +1198,11 @@ def comfy_ok():
 
 if __name__ == '__main__':
     os.makedirs(store.D, exist_ok=True)
+    try:
+        n = store.migrate_loose_groups()
+        if n: print(f'{n} grupo(s) antigo(s) virou(viraram) cartão de grupo')
+    except Exception as e: print('migração de grupos:', e, file=sys.stderr)
+    if store.config().get('examples_done'): default_group()      # quem já tinha os exemplos (os novos ganham junto com eles)
     import signal as _sig, atexit
     atexit.register(engine.stop_all)
     def _bye(*_): engine.stop_all(); os._exit(0)

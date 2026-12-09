@@ -9,17 +9,8 @@ WIN = os.name == 'nt'
 EXE = '.exe' if WIN else ''
 UA = {'User-Agent': 'Oniria/1.0'}
 
-# modelos recomendados (todos sem recusa: abliterated/heretic), do maior para o menor
-CATALOG = [
-    {'id': 'gemory26', 'name': 'Gemory 26B (roleplay)', 'vram': '16 GB', 'size': 13.3, 'kind': 'model',
-     'url': 'https://huggingface.co/Abiray/Gemory-26B-A4B-GGUF/resolve/main/Gemory-26B-A4B-Q3_K_M.gguf'},
-    {'id': 'gemma12', 'name': 'Gemma 4 12B Heretic', 'vram': '8–12 GB', 'size': 7.4, 'kind': 'model',
-     'url': 'https://huggingface.co/culturerevolt/gemma-4-12b-heretic-abliterated-GGUF/resolve/main/gemma-4-12b-heretic-Q4_K_M.gguf'},
-    {'id': 'qwen9', 'name': 'Qwen 3.5 9B abliterated', 'vram': '6–8 GB', 'size': 5.6, 'kind': 'model',
-     'url': 'https://huggingface.co/mradermacher/Huihui-Qwen3.5-9B-abliterated-GGUF/resolve/main/Huihui-Qwen3.5-9B-abliterated.Q4_K_M.gguf'},
-    {'id': 'nomic', 'name': 'Memória longa (nomic-embed)', 'vram': 'processador', 'size': 0.15, 'kind': 'emb',
-     'url': 'https://huggingface.co/nomic-ai/nomic-embed-text-v1.5-GGUF/resolve/main/nomic-embed-text-v1.5.Q8_0.gguf'},
-]
+import modelinfo
+CATALOG = modelinfo.catalog()                # modelos recomendados (fichas em modelinfo.py)
 
 
 # ---------- caminhos ----------
@@ -125,7 +116,8 @@ def start_emb():
     if not path or not os.path.isfile(path) or ok(cfg['emb_url']): return False
     llama = find_llama()
     if not llama: return False
-    _spawn('emb', [llama, '-m', path, '-ngl', '0', '--embeddings', '-c', '8192', '-b', '8192', '-ub', '8192',
+    pool = ['--pooling', 'last'] if 'qwen' in os.path.basename(path).lower() else []      # Qwen3-Embedding usa o último token
+    _spawn('emb', [llama, '-m', path, '-ngl', '0', '--embeddings', '-c', '8192', '-b', '8192', '-ub', '8192', *pool,
                    '--host', '127.0.0.1', '--port', port(cfg['emb_url'])], 'emb.log')
     return True
 
@@ -162,7 +154,9 @@ def boot():
 
 def _safe(fn, *a):
     try: fn(*a)
-    except Exception as e: print('erro:', e, file=sys.stderr)
+    except Exception as e:
+        print('erro:', e, file=sys.stderr)
+        if fn is start_llm and LOAD.get('phase') == 'loading': LOAD.update(phase='error', error=str(e))   # a tela de carregamento mostra o erro
 
 
 # ---------- downloads (com progresso) ----------

@@ -6,3 +6,6 @@ notas/
 __pycache__/
 *.pyc
 .update-backup/
+
+# handoff local (estado da sessão)
+HANDOFF.md

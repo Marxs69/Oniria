@@ -5,7 +5,12 @@ import store
 
 
 def EN():
-    return store.config().get('lang') == 'en'
+    return store.en()
+
+
+def lang_name():
+    """o idioma da interface, em inglês, para as instruções ("French", "Japanese"…)"""
+    return {'zh': 'Simplified Chinese'}.get(store.lang()) or LANG_NAMES.get(store.lang(), ('', 'English'))[1]
 
 
 def L(pt, en):
@@ -55,31 +60,114 @@ def lore_hits(b, text, limit=5):
     return out
 
 
+def sheet(b):
+    ficha = [(L('Nome', 'Name'), b.get('name')), (L('Idade', 'Age'), b.get('age')), (L('Gênero', 'Gender'), b.get('gender')), (L('Identidade', 'Identity'), b.get('identity')),
+             (L('Mundo', 'World'), b.get('world')), (L('Papel', 'Role'), b.get('role')), (L('Aparência', 'Appearance'), b.get('appearance')), (L('Personalidade', 'Personality'), b.get('personality')),
+             (L('Passado', 'Background'), b.get('background')), (L('Estilo de interação', 'Interaction style'), b.get('interaction'))]
+    return '\n'.join(f"- {k}: {v}" for k, v in ficha if str(v or '').strip())
+
+
+# ---------- tags do catálogo que mudam o jeito de conversar (web/catalog.js: grupos com "behave") ----------
+import os, unicodedata
+_CAT = None
+
+
+def _tag_keys(s):
+    out = []
+    for x in str(s or '').lower().split('/'):
+        x = ''.join(ch for ch in unicodedata.normalize('NFD', x) if unicodedata.category(ch) != 'Mn')
+        x = re.sub(r'\((a|ona)\)', '', x).strip(); x = re.sub(r'[ao]$', '', x)
+        if x: out.append(x)
+    return out
+
+
+def catalog_index():
+    global _CAT
+    if _CAT is None:
+        _CAT = {}
+        try:
+            raw = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'web', 'catalog.js'), encoding='utf-8').read()
+            cat = json.loads(raw[raw.index('{', raw.index('CATALOG')):raw.rindex('}') + 1])
+            tr = {}                                        # nomes traduzidos (I18N_CAT.<código> em web/lang/*.js), pelo nome em inglês
+            ldir = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'web', 'lang')
+            for f in sorted(x for x in os.listdir(ldir) if x.endswith('.js')):
+                try:
+                    js = open(os.path.join(ldir, f), encoding='utf-8').read()
+                    if '\nI18N_CAT.' not in js: continue
+                    d = json.JSONDecoder().raw_decode(js[js.index('{', js.index('\nI18N_CAT.')):])[0]
+                    for en, v in (d.get('tags') or {}).items(): tr.setdefault(en, []).append(v[0])
+                except Exception as e: print('catálogo', f, e)
+            for g in cat['groups']:
+                if not g.get('behave'): continue
+                for t in g['tags']:
+                    for lab in list(t['t'].values()) + tr.get(t['t']['en'], []):
+                        for k in _tag_keys(lab): _CAT.setdefault(k, t)
+        except Exception as e: print('catálogo:', e)
+    return _CAT
+
+
+def trait_block(b):
+    """dicas das tags de personalidade, arquétipo, relação, tema e formato: reforçam a ficha"""
+    idx = catalog_index(); seen = []; lines = []
+    for tag in b.get('tags') or []:
+        it = next((idx[k] for k in _tag_keys(tag) if k in idx), None)
+        if not it or id(it) in seen: continue
+        seen.append(id(it)); lang = 'en' if EN() else 'pt'
+        lines.append(f"- {it['t'].get(lang) or tag}: {it['h'].get(lang) or it['h'].get('en', '')}")
+    if not lines: return ''
+    return L("## Traços marcados no catálogo (reforçam a ficha; se algo contradiz a ficha, vale a ficha)\n",
+             "## Traits tagged in the catalog (they reinforce the sheet; if something contradicts the sheet, the sheet wins)\n") + '\n'.join(lines[:12])
+
+
+def persona_block(per):
+    voce = [(L('Nome', 'Name'), per.get('name')), (L('Gênero', 'Gender'), per.get('gender')), (L('Idade', 'Age'), per.get('age')),
+            (L('Relação', 'Relationship'), per.get('relation')), (L('Aparência', 'Appearance'), per.get('appearance')), (L('Sobre', 'About'), per.get('about'))]
+    return "## {{user}}\n" + '\n'.join(f"- {k}: {v}" for k, v in voce if str(v or '').strip()) if any(str(v or '').strip() for _, v in voce) else ''
+
+
 def system_prompt(b, c, cfg, recalled=None, lore=None):
     per = c.get('persona') or {}; st = c.get('state') or {}; mods = b.get('modules') or {}
-    P = []
+    P = []; mem = b.get('_members')
     if cfg.get('lock'):
         P.append(L(LOCK_PT, LOCK_EN))
+    if mem:                                                    # cartão de grupo: um narrador dá voz a todos, numa resposta só
+        names = ', '.join(m['name'] for m in mem)
+        P.append(L(f"Você é o narrador de um roleplay de ficção interativa com {{{{user}}}} e dá voz a estes personagens: {names}. Escreva em português do Brasil, ou na língua em que {{{{user}}}} escrever. "
+                   "Quando um personagem fala, escreva o nome dele em negrito antes da fala, assim: **Nome:** \"fala\". "
+                   "Cada personagem mantém a própria personalidade, o próprio jeito de falar e as próprias intenções; eles também reagem uns aos outros. "
+                   "Nem todos precisam falar em toda resposta: só quem faz sentido na cena. Nunca fale, aja nem pense por {{user}}. Avance a cena e não repita frases.",
+                   f"You are the narrator of an interactive fiction roleplay with {{{{user}}}} and you voice these characters: {names}. Write in {lang_name()}, or in the language {{{{user}}}} writes in. "
+                   "When a character speaks, write their name in bold before the line, like this: **Name:** \"line\". "
+                   "Each character keeps their own personality, way of talking and intentions; they also react to each other. "
+                   "Not everyone has to speak in every reply: only whoever makes sense in the scene. Never speak, act or think for {{user}}. Move the scene forward and don't repeat sentences."))
+        if b.get('world'): P.append(L("## Mundo\n", "## World\n") + b['world'])
+        for m in mem:
+            txt = f"## {m['name']}\n" + sheet(m)
+            if m.get('examples'): txt += L('\n- Jeito de falar: ', '\n- How they talk: ') + m['examples'][:600]
+            P.append(txt.replace('{{char}}', m['name']))
+        return _modules(P, b, c, cfg, recalled, lore, per, st, mods)
     P.append(L("Você escreve como {{char}} num roleplay de ficção interativa com {{user}}. Escreva em português do Brasil, ou na língua em que {{user}} escrever. "
                "Fique sempre no papel de {{char}}: fale, aja e pense só por {{char}} (e por personagens secundários da cena), nunca por {{user}}. "
                "Mantenha a personalidade coerente com a ficha e com a história até aqui. Mostre sensações, ações e emoções; avance a cena; "
                "não repita frases das respostas anteriores.",
-               "You write as {{char}} in an interactive fiction roleplay with {{user}}. Write in English, or in the language {{user}} writes in. "
+               f"You write as {{{{char}}}} in an interactive fiction roleplay with {{{{user}}}}. Write in {lang_name()}, or in the language {{{{user}}}} writes in. "
                "Always stay in the role of {{char}}: speak, act and think only for {{char}} (and side characters in the scene), never for {{user}}. "
                "Keep the personality consistent with the sheet and the story so far. Show sensations, actions and emotions; move the scene forward; "
                "do not repeat sentences from earlier replies."))
-    ficha = [(L('Nome', 'Name'), b.get('name')), (L('Idade', 'Age'), b.get('age')), (L('Gênero', 'Gender'), b.get('gender')), (L('Identidade', 'Identity'), b.get('identity')),
-             (L('Mundo', 'World'), b.get('world')), (L('Papel', 'Role'), b.get('role')), (L('Aparência', 'Appearance'), b.get('appearance')), (L('Personalidade', 'Personality'), b.get('personality')),
-             (L('Passado', 'Background'), b.get('background')), (L('Estilo de interação', 'Interaction style'), b.get('interaction'))]
-    P.append(L("## Ficha de {{char}}\n", "## {{char}}'s sheet\n") + '\n'.join(f"- {k}: {v}" for k, v in ficha if str(v or '').strip()))
+    P.append(L("## Ficha de {{char}}\n", "## {{char}}'s sheet\n") + sheet(b))
+    return _modules(P, b, c, cfg, recalled, lore, per, st, mods)
+
+
+def _modules(P, b, c, cfg, recalled, lore, per, st, mods):
+    """o que vale para personagem e para grupo: descrição, cena, você, catálogo, regras, módulos, memória e mundo"""
     if b.get('description'):
         P.append(L("## Sobre {{char}} e a história\n", "## About {{char}} and the story\n") + b['description'])
     if b.get('intro'):
         P.append(L("## Cena inicial\n", "## Opening scene\n") + b['intro'])
-    voce = [(L('Nome', 'Name'), per.get('name')), (L('Gênero', 'Gender'), per.get('gender')), (L('Idade', 'Age'), per.get('age')),
-            (L('Relação com {{char}}', 'Relationship with {{char}}'), per.get('relation')), (L('Sobre', 'About'), per.get('about'))]
-    if any(str(v or '').strip() for _, v in voce):
-        P.append("## {{user}}\n" + '\n'.join(f"- {k}: {v}" for k, v in voce if str(v or '').strip()))
+    pb = persona_block(per)
+    if pb: P.append(pb)
+    tb = trait_block(b)
+    if tb: P.append(tb)
     if b.get('game'):
         P.append(L("## Regras especiais da história\n", "## Special story rules\n") + b['game'])
     if mods.get('style'):
@@ -160,7 +248,7 @@ def note_text(b, c):
     return subst(n, b, per)
 
 
-def build(b, c, cfg, recalled=None):
+def build(b, c, cfg, recalled=None, focus=''):
     """mensagens para o /v1/chat/completions, cortando o histórico pelo orçamento de tokens"""
     msgs = c.get('msgs') or []
     recent = ' '.join(m.get('text', '') for m in msgs[-6:])
@@ -170,7 +258,7 @@ def build(b, c, cfg, recalled=None):
     start = c.get('summarized', 0) if c.get('summary') else 0
     hist, used = [], 0
     for m in reversed(msgs[start:] if start < len(msgs) else msgs[-4:]):
-        if m['role'] == 'intro': continue
+        if m['role'] in ('intro', 'image'): continue
         t = est_tokens(m['text'])
         if used + t > budget and hist: break
         hist.append(m); used += t
@@ -198,8 +286,11 @@ def build(b, c, cfg, recalled=None):
     fmt = format_reminder(b)
     if fmt and out[-1]['role'] == 'user':
         out[-1]['content'] += f"\n\n[{fmt}]"
+    if focus:                                                  # grupo: "fazer X falar"
+        if out[-1]['role'] != 'user': out.append({'role': 'user', 'content': L('(continue a cena)', '(continue the scene)')})
+        out[-1]['content'] += L(f"\n\n[Nesta resposta, quem age e fala primeiro é {focus}.]", f"\n\n[In this reply, {focus} acts and speaks first.]")
     lg = reply_lang(c)
-    if out[-1]['role'] == 'user' and lg != ('en' if EN() else 'pt'):        # língua diferente da interface: avisa perto da resposta
+    if out[-1]['role'] == 'user' and lg != store.lang():        # língua diferente da interface: avisa perto da resposta
         n = LANG_NAMES.get(lg, (lg, lg))
         out[-1]['content'] += L(f"\n\n[Responda em {n[0]}.]", f"\n\n[Reply in {n[1]}.]")
     return out, {'system_tokens': est_tokens(sysm), 'history': len(hist), 'lore': len(lore)}
@@ -237,7 +328,7 @@ def detect_lang(text):
 
 def reply_lang(c):
     last = next((m['text'] for m in reversed(c.get('msgs') or []) if m['role'] == 'user'), '')
-    return detect_lang(last) or ('en' if EN() else 'pt')
+    return detect_lang(last) or store.lang()
 
 
 def format_reminder(b):
@@ -268,7 +359,7 @@ def expr_names(b):
     seen, out = set(), []
     for n in em:
         if n.lower() not in seen: seen.add(n.lower()); out.append(n)
-    return out[:80]
+    return out[:120]
 
 
 def match_expr(b, name):
@@ -335,6 +426,7 @@ def summary_messages(b, c, upto):
     per = c.get('persona') or {}
     lines = []
     for m in c['msgs'][c.get('summarized', 0):upto]:
+        if m['role'] == 'image': continue
         who = L('Cena', 'Scene') if m['role'] == 'intro' else (b['name'] if m['role'] == 'bot' else (per.get('name') or L('Você', 'You')))
         lines.append(f"{who}: {m['text']}")
     prev = c.get('summary') or L('(nada ainda)', '(nothing yet)')

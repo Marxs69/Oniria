@@ -3,7 +3,10 @@
 Liga o servidor (que liga a memória e o modelo); fechar a janela desliga tudo e libera a placa.
 Só Linux. Requer GTK4, libadwaita e WebKitGTK 6 (Arch: sudo pacman -S webkitgtk-6.0; Debian/Ubuntu: gir1.2-webkit-6.0).
 Em outros sistemas (ou sem esses pacotes): python iniciar.py, que abre no navegador."""
-import os, signal, subprocess, sys, time, urllib.request
+import os, signal, subprocess, sys, urllib.request
+# acentos (teclas mortas ´ ~ ^ `): no Wayland sem método de entrada (fcitx/ibus), o GTK4 usa o módulo 'wayland' e o WebKit perde a
+# composição; o módulo 'simple' compõe sozinho. Quem usa fcitx/ibus já tem GTK_IM_MODULE definido e fica como está.
+if not os.environ.get('GTK_IM_MODULE') or os.environ.get('GTK_IM_MODULE') == 'wayland': os.environ['GTK_IM_MODULE'] = 'simple'
 import gi
 gi.require_version('Gtk', '4.0'); gi.require_version('Adw', '1'); gi.require_version('WebKit', '6.0')
 from gi.repository import Adw, Gdk, Gio, GLib, Gtk, WebKit
