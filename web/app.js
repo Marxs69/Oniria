@@ -740,7 +740,7 @@ async function bootScreen(first) {
 (() => {   // textos fixos da página e botão de idioma
   document.documentElement.lang = LOCALES[LANG];
   if (new URLSearchParams(location.search).get('app') === '1') document.body.classList.add('app');   // dentro da janela própria: fundo translúcido
-  { const ub = el('button', 'ubtn'); ub.id = 'ubtn'; ub.onclick = userModal; $('#top .tl').append(ub); userBtn(); }
+  { const ub = el('button', 'ubtn'); ub.id = 'ubtn'; ub.onclick = userModal; $('#bar .bl').append(ub); userBtn(); }
   $('#search').placeholder = t('Buscar personagens…'); $('#b-import').textContent = t('Importar'); lbl($('#b-new'), t('+ Criar personagem')); $('#b-off').title = t('Desligar tudo (libera a placa)');
   $('#boot-l').textContent = t('Preparando…');
   const lb = el('select', 'btn ghost lang'); lb.title = 'Language / Idioma'; Object.entries(LANGS).forEach(([k, n]) => lb.append(new Option(n, k))); lb.value = LANG;

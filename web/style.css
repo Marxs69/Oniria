@@ -436,15 +436,17 @@ select.btn.lang option { background: var(--bg2, #17131f); color: var(--text); }
 #top .row1 { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); gap: 14px; align-items: center; padding: 9px 16px; }
 #top .tl, #top .tr { display: flex; gap: 10px; align-items: center; min-width: 0; }
 #top .tr { justify-content: flex-end; }
-#top .tl #search { flex: 0 1 300px; width: 300px; min-width: 110px; }
-#top .tl .ubtn { flex: none; }
+#bar .bl { display: flex; gap: 10px; align-items: center; min-width: 0; }
+#bar .bl #search { flex: 0 1 300px; width: 300px; min-width: 110px; }
+#bar .bl .ubtn { flex: none; width: 32px; height: 32px; }
 #top #logo { justify-self: center; }
 #bar { display: flex; gap: 8px; align-items: center; padding: 6px 16px; border-top: 1px solid var(--line); flex-wrap: wrap; }
-#bar #status { display: flex; gap: 6px; flex-wrap: wrap; min-width: 0; }
+#top .tl #status { display: flex; gap: 6px; flex-wrap: wrap; min-width: 0; }
 #bar .grow { flex: 1; }
 #bar .btn { padding: 6px 12px; }
-#bar .mbtn > span:not(.dim) { max-width: 220px; }
+#top .mbtn > span:not(.dim) { max-width: 220px; }
 @media (max-width: 800px) { #top .row1 { grid-template-columns: auto auto 1fr; } #bar .grow { display: none; } }
 .mmenu { box-sizing: border-box; }
 .st-head { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin: 4px 0 8px; } .st-head .mtabs { margin: 0; } .st-head h2 { margin: 0; }
 .st-head .st-nsfw { margin-left: auto; }
+@media (max-width: 1100px) { #top .mbtn > span:not(.dim) { max-width: 110px; } #top .tl #status { flex-wrap: nowrap; } }
