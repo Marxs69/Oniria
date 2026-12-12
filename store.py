@@ -29,7 +29,14 @@ DEF_CONFIG = {
     'default_group_done': False,             # 1.3.0: grupo da Vex e da Marie já criado (hoje vale 'default_groups')
     'default_groups': [],                    # grupos padrão já criados (nomes dos grupo*.json), cada um uma vez só
     'load_secs': 22.0,                       # quanto o modelo leva para carregar (média das últimas vezes; a tela de loading usa)
+    'defaults_marked': False,                # 1.5.0: personagens padrão antigos já marcados com default: True (uma vez só)
+    'defaults_lang': '',                     # língua (pt/en) em que os padrão estão; a abertura só reescreve se mudou
+    'migrated_15': False,                    # 1.5.0: personagens e conversas já ganharam perfil (uma vez só)
 }
+# faixas válidas dos números da config: valor vazio, inválido ou fora da faixa não é gravado (fica o anterior) ou é limitado
+CFG_RANGE = {'ctx': (1024, 262144), 'max_tokens': (16, 8192), 'gpu_layers': (0, 999), 'temperature': (0, 3), 'top_p': (0, 1), 'top_k': (0, 500),
+             'min_p': (0, 1), 'repeat_penalty': (0.5, 2), 'summary_every': (1, 500), 'note_every': (0, 100), 'rag_top_k': (0, 50),
+             'rag_threshold': (0, 1), 'rag_protect': (0, 500), 'load_secs': (1, 3600)}
 DEF_USER = {'name': 'Você', 'gender': '', 'age': '', 'appearance': '', 'about': '', 'image': '', 'img_style': 'anime', 'img_prompt': ''}   # "Você" padrão das conversas novas
 
 
@@ -73,7 +80,17 @@ def config():
 
 def set_config(patch):
     with _lock:
-        c = config(); c.update({k: v for k, v in patch.items() if k in DEF_CONFIG}); _write(_p('config.json'), c); return c
+        c = config()
+        for k, v in patch.items():
+            if k not in DEF_CONFIG: continue
+            if k in CFG_RANGE:
+                try: v = float(v)
+                except (TypeError, ValueError): continue
+                if v != v or (isinstance(patch[k], str) and not patch[k].strip()): continue        # NaN ou vazio: mantém
+                lo, hi = CFG_RANGE[k]; v = max(lo, min(hi, v))
+                if isinstance(DEF_CONFIG[k], int): v = int(round(v))
+            c[k] = v
+        _write(_p('config.json'), c); return c
 
 
 def lang():
@@ -85,14 +102,117 @@ def en():
     return lang() != 'pt'
 
 
-def user():
+# perfis do "Você": data/profiles.json = {'active': id, 'list': [{id, ...DEF_USER}]}. O ativo é o padrão das conversas novas.
+# Na primeira vez, o user.json antigo vira o primeiro perfil (o arquivo fica como estava).
+def profiles():
     with _lock:
-        u = dict(DEF_USER); u.update(_read(_p('user.json'), {}) or {}); return u
+        d = _read(_p('profiles.json'), None)
+        if not isinstance(d, dict) or not d.get('list'):
+            u = dict(DEF_USER); u.update(_read(_p('user.json'), {}) or {}); u['id'] = new_id('p')
+            d = {'active': u['id'], 'list': [u]}; _write(_p('profiles.json'), d)
+        d['list'] = [dict(DEF_USER, **x) for x in d['list']]
+        if not any(x['id'] == d.get('active') for x in d['list']): d['active'] = d['list'][0]['id']
+        if not any(x['id'] == d.get('main') for x in d['list']): d['main'] = d['list'][0]['id']
+        return d
+
+
+def active():
+    return profiles()['active']
+
+
+def start_session():
+    """o app abre sempre no perfil principal"""
+    with _lock:
+        d = profiles(); d['active'] = d['main']; _write(_p('profiles.json'), d)
+
+
+def user():
+    d = profiles(); return next(x for x in d['list'] if x['id'] == d['active'])
+
+
+def _clean_user(patch):
+    return {k: str(v)[:2000] for k, v in (patch or {}).items() if k in DEF_USER}
 
 
 def set_user(patch):
     with _lock:
-        u = user(); u.update({k: str(v)[:2000] for k, v in patch.items() if k in DEF_USER}); _write(_p('user.json'), u); return u
+        d = profiles(); u = next(x for x in d['list'] if x['id'] == d['active'])
+        u.update(_clean_user(patch)); _write(_p('profiles.json'), d); return u
+
+
+def new_profile(patch, inherit=()):
+    """perfil novo (já fica ativo). inherit = perfis cujos personagens ele também vê (os mesmos, compartilhados; as conversas não)"""
+    with _lock:
+        d = profiles(); u = dict(DEF_USER, **_clean_user(patch)); u['id'] = new_id('p'); u['used'] = time.time()
+        d['list'].append(u); d['active'] = u['id']; _write(_p('profiles.json'), d)
+        inh = {x for x in inherit or () if any(y['id'] == x for y in d['list'])}
+        for b in bots() if inh else []:
+            if inh & set(b.get('profiles') or []):
+                b['profiles'] = b['profiles'] + [u['id']]; _write(_p('bots', b['id'] + '.json'), b)
+        return d
+
+
+def set_main(pid):
+    """perfil principal (estrela): abre com o app e não pode ser apagado"""
+    with _lock:
+        d = profiles()
+        if not any(x['id'] == pid for x in d['list']): raise ValueError('Perfil não existe')
+        d['main'] = pid; _write(_p('profiles.json'), d); return d
+
+
+def use_profile(pid):
+    with _lock:
+        d = profiles()
+        if not any(x['id'] == pid for x in d['list']): raise ValueError('Perfil não existe')
+        d['active'] = pid; next(x for x in d['list'] if x['id'] == pid)['used'] = time.time(); _write(_p('profiles.json'), d); return d
+
+
+def delete_profile(pid):
+    """apaga o perfil; os personagens só dele e as conversas dele vão para a lixeira (do perfil principal)"""
+    with _lock:
+        d = profiles()
+        if len(d['list']) < 2: raise ValueError('Precisa ficar pelo menos um perfil')
+        if pid == d['main']: raise ValueError('O perfil principal não pode ser apagado: passe a estrela para outro antes')
+        if not any(x['id'] == pid for x in d['list']): raise ValueError('Perfil não existe')
+        for b in bots():
+            if pid not in (b.get('profiles') or []): continue
+            if len(b['profiles']) < 2: trash_bot(b['id'], pid, owner=d['main'])
+            else:
+                for c in chats(b['id'], pid): trash_chat(c['id'], owner=d['main'])
+                b['profiles'] = [x for x in b['profiles'] if x != pid]; _write(_p('bots', b['id'] + '.json'), b)
+        for c in chats(None, pid): trash_chat(c['id'], owner=d['main'])     # sobras (personagem já sumido)
+        its = trash()                                                    # o que já estava na lixeira dele passa para o principal
+        if any(x.get('profile') == pid for x in its): _trash_save([dict(x, profile=d['main']) if x.get('profile') == pid else x for x in its])
+        d = profiles(); d['list'] = [x for x in d['list'] if x['id'] != pid]
+        if d['active'] == pid: d['active'] = d['main']
+        _write(_p('profiles.json'), d); return d
+
+
+def migrate_15():
+    """1.5.0: personagens e conversas passam a ser de um perfil; o que já existe fica no principal (uma vez só)"""
+    if config().get('migrated_15'): return
+    with _lock:
+        main = profiles()['main']
+        for b in bots():
+            if not b.get('profiles'): b['profiles'] = [main]; _write(_p('bots', b['id'] + '.json'), b)
+        for f in os.listdir(_p('chats')) if os.path.isdir(_p('chats')) else []:
+            c = _read(_p('chats', f)) if f.endswith('.json') else None
+            if c and not c.get('profile'): c['profile'] = main; _write(_p('chats', f), c)
+    set_config({'migrated_15': True})
+
+
+def make_independent(bid):
+    """personagem compartilhado vira uma cópia só do perfil atual (as conversas deste perfil vão junto); os outros perfis ficam com o original"""
+    with _lock:
+        pid = active(); b = bot(bid)
+        if not b or pid not in (b.get('profiles') or []): raise ValueError('Personagem não existe')
+        if len(b['profiles']) < 2: return b
+        new = save_bot(dict({k: v for k, v in b.items() if k not in ('id', 'created', 'updated', 'default')}, profiles=[pid]))   # a cópia é do usuário: não conta como personagem padrão
+        new['created'] = b.get('created') or new['created']; _write(_p('bots', new['id'] + '.json'), new)
+        b['profiles'] = [x for x in b['profiles'] if x != pid]; _write(_p('bots', bid + '.json'), b)
+        for c in chats(bid, pid):
+            ch = chat(c['id']); ch['bot'] = new['id']; _write(_p('chats', c['id'] + '.json'), ch)
+        return new
 
 
 # ---------- bots ----------
@@ -119,6 +239,8 @@ def blank_bot():
             'cast': [],                             # outros personagens da cena: [{name, desc}] (afinidade por personagem)
             'members': [],                          # grupo: personagens dentro do cartão (MEMBER_FIELDS); vazio = personagem comum
             'fav': False, 'folders': [],            # favorito e pastas (ids de folders.json; um card pode estar em várias; vazio = no início)
+            'profiles': [],                         # perfis do "Você" que veem o personagem (compartilhado = mais de um)
+            'default': False,                       # personagem padrão do Oniria (exemplos/): o reset pode poupar
             'created': 0, 'updated': 0}
 
 
@@ -165,6 +287,7 @@ def clean_bot(b):
     out['facts'] = [str(x)[:500] for x in (out['facts'] or []) if str(x).strip()][:40]
     out['assets'] = _assets(out['assets'])
     out['fav'] = bool(out['fav']); out['folders'] = _fids(out['folders'] if out['folders'] else ([b['folder']] if b.get('folder') else []))
+    out['profiles'] = [x for x in out['profiles'] if isinstance(x, str) and re.fullmatch(r'[a-z0-9_-]{1,40}', x)][:50] if isinstance(out['profiles'], list) else []
     out['members'] = [clean_member(m) for m in (out['members'] or []) if isinstance(m, dict) and str(m.get('name', '')).strip()][:8]
     mids = set()
     for m in out['members']:                                       # mids únicos (uma cópia do mesmo membro ganha outro)
@@ -195,6 +318,11 @@ def bots():
         return sorted(out, key=lambda b: -b.get('updated', 0))
 
 
+def put_bot(b):
+    """grava o cartão como está (sem mexer em 'updated'): ajustes do próprio app, como a língua dos padrão"""
+    with _lock: _write(_p('bots', safe_id(b['id']) + '.json'), b)
+
+
 def bot(bid):
     return _read(_p('bots', safe_id(bid) + '.json'))
 
@@ -207,6 +335,9 @@ def save_bot(data, bid=None):
         old = bot(bid) if bid else None
         if old and 'fav' not in data: b['fav'] = bool(old.get('fav'))   # o criador não manda: ficam como estavam
         if old and 'folders' not in data: b['folders'] = _fids(old.get('folders') or ([old['folder']] if old.get('folder') else []))
+        if old and not b['profiles']: b['profiles'] = old.get('profiles') or []
+        if old and 'default' not in data: b['default'] = bool(old.get('default'))
+        if not b['profiles']: b['profiles'] = [active()]   # personagem novo: do perfil atual
         group_tags(b)
         if not old and not b['folders']: b['folders'] = folder_for(b)  # personagem novo: entra nas pastas que têm uma das tags dele
         b['id'] = old['id'] if old else new_id('b')
@@ -334,15 +465,28 @@ def delete_bot(bid):
 
 
 # ---------- conversas ----------
-def chats(bid=None):
+_CHAT_META = {}                                              # arquivo → (mtime, tamanho, resumo): só relê a conversa que mudou
+
+
+def chats(bid=None, profile=None):
     with _lock:
         out = []
         if os.path.isdir(_p('chats')):
+            seen = set()
             for f in os.listdir(_p('chats')):
-                if f.endswith('.json'):
-                    c = _read(_p('chats', f))
-                    if c and (bid is None or c.get('bot') == bid):
-                        out.append({'id': c['id'], 'bot': c['bot'], 'title': c.get('title', ''), 'updated': c.get('updated', 0), 'n': len(c.get('msgs', []))})
+                if not f.endswith('.json'): continue
+                path = _p('chats', f); seen.add(f)
+                try: st = os.stat(path); sig = (st.st_mtime_ns, st.st_size)
+                except OSError: continue
+                hit = _CHAT_META.get(f)
+                if not hit or hit[0] != sig:
+                    c = _read(path)
+                    hit = (sig, c and {'id': c['id'], 'bot': c['bot'], 'profile': c.get('profile'), 'title': c.get('title', ''), 'updated': c.get('updated', 0), 'n': len(c.get('msgs', []))})
+                    _CHAT_META[f] = hit
+                m = hit[1]
+                if m and (bid is None or m['bot'] == bid) and (profile is None or m['profile'] == profile):
+                    out.append({k: v for k, v in m.items() if k != 'profile'})
+            for f in set(_CHAT_META) - seen: _CHAT_META.pop(f, None)
         return sorted(out, key=lambda c: -c['updated'])
 
 
@@ -375,6 +519,193 @@ def save_chat(c):
         c['updated'] = time.time(); _write(_p('chats', safe_id(c['id']) + '.json'), c); return c
 
 
+# ---------- lixeira: data/trash/ (index.json + arquivos movidos). Restaurar pelo botão direito; esvazia quando o app abre de novo ----------
+def _tp(*a):
+    return os.path.join(D, 'trash', *a)
+
+
+def trash():
+    with _lock:
+        x = _read(_tp('index.json'), [])
+        return x if isinstance(x, list) else []
+
+
+def trash_of(pid):
+    """itens da lixeira que o perfil vê: os dele e os de todos (pastas, marcadas com '*')"""
+    return [x for x in trash() if x.get('profile') in (pid, '*')]
+
+
+def _trash_save(items):
+    os.makedirs(_tp(), exist_ok=True); _write(_tp('index.json'), items)
+
+
+def _mv(src, dst):
+    try: os.replace(src, dst); return True
+    except OSError: return False
+
+
+def _trash_add(item):
+    item.update(id=new_id('t'), when=time.time()); _trash_save(trash() + [item]); return item
+
+
+def _stash_chat(cid):
+    os.makedirs(_tp(), exist_ok=True)
+    _mv(_p('chats', cid + '.json'), _tp(cid + '.json')); _mv(_p('mem', cid + '.json'), _tp('mem-' + cid + '.json'))
+
+
+def _unstash_chat(cid, owner=None):
+    os.makedirs(_p('chats'), exist_ok=True); os.makedirs(_p('mem'), exist_ok=True)
+    _mv(_tp(cid + '.json'), _p('chats', cid + '.json')); _mv(_tp('mem-' + cid + '.json'), _p('mem', cid + '.json'))
+    c = chat(cid)                                                   # conversa de um perfil que foi apagado: fica com quem restaurou
+    if c and owner and not any(x['id'] == c.get('profile') for x in profiles()['list']): c['profile'] = owner; _write(_p('chats', cid + '.json'), c)
+
+
+def trash_chat(cid, owner=None):
+    with _lock:
+        cid = safe_id(cid); c = chat(cid)
+        if not c: raise ValueError('conversa não existe')
+        b = bot(c.get('bot') or 'x') or {}
+        _stash_chat(cid)
+        return _trash_add({'kind': 'chat', 'chat': cid, 'name': c.get('title') or b.get('name', ''), 'bot': c.get('bot'), 'botname': b.get('name', ''),
+                           'image': b.get('image', ''), 'profile': owner or c.get('profile') or active()})
+
+
+def trash_bot(bid, pid=None, owner=None):
+    """compartilhado com outros perfis: só sai deste (com as conversas deste perfil). Senão o cartão e todas as conversas dele vão para a lixeira"""
+    with _lock:
+        bid = safe_id(bid); b = bot(bid); pid = pid or active()
+        if not b: raise ValueError('Personagem não existe')
+        shared = len(b.get('profiles') or []) > 1
+        cs = [c['id'] for c in chats(bid, pid if shared else None)]
+        for cid in cs: _stash_chat(cid)
+        if shared: b['profiles'] = [x for x in b['profiles'] if x != pid]; _write(_p('bots', bid + '.json'), b)
+        else: os.makedirs(_tp(), exist_ok=True); _mv(_p('bots', bid + '.json'), _tp(bid + '.json'))
+        return _trash_add({'kind': 'bot', 'bot': bid, 'name': b['name'], 'image': b.get('image', ''), 'members': len(b.get('members') or []),
+                           'chats': cs, 'shared': shared, 'from': pid, 'profile': owner or pid})
+
+
+def trash_folder(fid):
+    with _lock:
+        fid = safe_id(fid); f = next((x for x in folders() if x['id'] == fid), None)
+        if not f: raise ValueError('pasta não existe')
+        inside = [b['id'] for b in bots() if fid in _folders_of(b)]
+        delete_folder(fid)
+        return _trash_add({'kind': 'folder', 'folder': f, 'name': f['name'], 'color': f.get('color', ''), 'inside': inside, 'profile': '*'})   # pastas são de todos os perfis
+
+
+def restore(tid):
+    with _lock:
+        items = trash(); it = next((x for x in items if x['id'] == tid), None)
+        if not it: raise ValueError('não encontrado')
+        if it['kind'] == 'chat':
+            b = bot(it.get('bot') or 'x'); owner = it.get('profile')
+            if not b or owner not in (b.get('profiles') or []):        # o personagem saiu deste perfil
+                if any(x['kind'] == 'bot' and x['bot'] == it.get('bot') for x in items):
+                    raise ValueError('O personagem desta conversa está na lixeira: restaure ele primeiro')
+                if not b: raise ValueError('Personagem não existe')
+                b['profiles'] = (b.get('profiles') or []) + [owner]; _write(_p('bots', b['id'] + '.json'), b)
+            _unstash_chat(it['chat'], owner)
+        elif it['kind'] == 'bot':
+            if not bot(it['bot']):                             # o cartão está guardado: neste item ou no de outro perfil (que volta junto)
+                if not os.path.exists(_tp(it['bot'] + '.json')): raise ValueError('não encontrado')
+                _mv(_tp(it['bot'] + '.json'), _p('bots', it['bot'] + '.json'))
+                holder = next((o for o in items if o is not it and o['kind'] == 'bot' and o['bot'] == it['bot'] and not o.get('shared')), None)
+                if holder:
+                    for cid in holder['chats']: _unstash_chat(cid, it.get('profile'))
+                    items = [x for x in items if x is not holder]
+            b = bot(it['bot']); alive = {x['id'] for x in profiles()['list']}
+            pf = [x for x in b.get('profiles') or [] if x in alive]
+            if it.get('from') in alive and it['from'] not in pf: pf.append(it['from'])
+            b['profiles'] = pf or [profiles()['main']]
+            _write(_p('bots', it['bot'] + '.json'), b)
+            for cid in it['chats']: _unstash_chat(cid, it.get('profile'))
+        elif it['kind'] == 'folder':
+            fs = folders()
+            if not any(x['id'] == it['folder']['id'] for x in fs): _write(_p('folders.json'), fs + [it['folder']])
+            for bid in it.get('inside') or []:
+                b = bot(bid)
+                if b and it['folder']['id'] not in _folders_of(b): b['folders'] = _folders_of(b) + [it['folder']['id']]; _write(_p('bots', bid + '.json'), b)
+        _trash_save([x for x in items if x['id'] != tid]); return it
+
+
+def _purge_files(it):
+    for cid in it.get('chats') or ([it['chat']] if it['kind'] == 'chat' else []):
+        for f in (_tp(cid + '.json'), _tp('mem-' + cid + '.json')):
+            try: os.remove(f)
+            except OSError: pass
+    if it['kind'] == 'bot' and not it.get('shared'):
+        try: os.remove(_tp(it['bot'] + '.json'))
+        except OSError: pass
+
+
+def purge(tid=None, profile=None):
+    """apaga de vez: um item, os itens de um perfil, ou tudo (tid e profile vazios)"""
+    with _lock:
+        items = trash(); mine = {x['id'] for x in trash_of(profile)} if profile else None
+        gone = [x for x in items if (tid is None or x['id'] == tid) and (mine is None or x['id'] in mine)]
+        for it in gone: _purge_files(it)
+        _trash_save([x for x in items if x not in gone]); return len(gone)
+
+
+def empty_trash():
+    """na abertura do app: tudo o que ficou na lixeira some de vez"""
+    import shutil
+    with _lock: shutil.rmtree(_tp(), ignore_errors=True)
+
+
+def mark_defaults(names):
+    """uma vez: marca como padrão os personagens iguais a um dos exemplos (os de antes da marca). names = {nome: textos do exemplo}"""
+    if config().get('defaults_marked'): return
+    with _lock:
+        for b in bots():
+            texts = names.get(_key(b.get('name')))
+            if 'default' not in b and texts and any(b.get(k) in texts for k in ('short', 'intro', 'personality') if b.get(k)):
+                b['default'] = True; _write(_p('bots', b['id'] + '.json'), b)
+    set_config({'defaults_marked': True})
+
+
+# ---------- apagar em massa (⚙ → Apagar). Apaga de vez, sem lixeira ----------
+def _wipe(*names):
+    import shutil
+    for n in names:
+        p = _p(n)
+        if os.path.isdir(p): shutil.rmtree(p, ignore_errors=True)
+        else:
+            try: os.remove(p)
+            except OSError: pass
+
+
+def _fresh_profile():
+    u = dict(DEF_USER); u['id'] = new_id('p'); u['used'] = time.time()
+    _write(_p('profiles.json'), {'active': u['id'], 'main': u['id'], 'list': [u]}); return u
+
+
+def reset_profiles():
+    """todos os perfis e as conversas (e memórias) deles somem; fica um "Você" em branco, dono de todos os personagens"""
+    with _lock:
+        _wipe('chats', 'mem'); u = _fresh_profile()
+        for b in bots(): b['profiles'] = [u['id']]; _write(_p('bots', b['id'] + '.json'), b)
+        empty_trash()
+
+
+def reset_bots(with_defaults=False):
+    """apaga os personagens (de todos os perfis) e as conversas deles; os padrão ficam, a menos que with_defaults"""
+    with _lock:
+        n = 0
+        for b in bots():
+            if with_defaults or not b.get('default'): delete_bot(b['id']); n += 1
+        empty_trash(); return n
+
+
+def reset_all(keep_defaults_off=True):
+    """tudo volta ao começo: perfis, personagens (inclusive os padrão), conversas, pastas, imagens, memória e lixeira.
+    Modelos, programas e ajustes ficam. keep_defaults_off = os padrão não voltam na próxima abertura"""
+    with _lock:
+        _wipe('bots', 'chats', 'mem', 'images', 'trash', 'folders.json', 'profiles.json', 'user.json'); _fresh_profile()
+        set_config({'examples_done': keep_defaults_off, 'default_group_done': keep_defaults_off,
+                    'default_groups': list(config().get('default_groups') or []) if keep_defaults_off else []})
+
+
 def delete_chat(cid):
     with _lock:
         cid = safe_id(cid)
@@ -399,7 +730,7 @@ def new_chat(bid, persona=None, greeting=None):
            'img_prompt': u.get('img_prompt', '')}
     per.update({k: str(v)[:2000] for k, v in (persona or {}).items() if k in per})
     vars0 = {v['key']: v.get('default', 0) for v in b.get('vars') or []}
-    c = {'id': new_id('c'), 'bot': bid, 'title': b['name'], 'created': time.time(), 'persona': per,
+    c = {'id': new_id('c'), 'bot': bid, 'profile': active(), 'title': b['name'], 'created': time.time(), 'persona': per,
          'msgs': [], 'facts': [], 'summary': '', 'summarized': 0, 'state': {'affinity': 0, 'unlocked': 0, 'vars': vars0, 'aff_by': {}}}
     if b.get('intro'):
         c['msgs'].append({'role': 'intro', 'text': b['intro']})
@@ -417,3 +748,29 @@ def mem(cid):
 
 def save_mem(cid, m):
     _write(_p('mem', safe_id(cid) + '.json'), m)
+
+
+# ---------- modelos de personagem do usuário (data/templates.json): ponto de partida para o criador ----------
+TPL_DROP = ('id', 'image', 'assets', 'fav', 'folders', 'profiles', 'default', 'created', 'updated', 'stats', 'name', '_warn')
+
+
+def templates():
+    return _read(_p('templates.json'), []) or []
+
+
+def save_template(d):
+    with _lock:
+        name = str(d.get('name') or '').strip()[:60]
+        if not name: raise ValueError('O modelo precisa de nome')
+        src = d.get('data') if isinstance(d.get('data'), dict) else {}
+        data = {k: v for k, v in src.items() if k not in TPL_DROP}
+        if isinstance(data.get('members'), list):                # grupo: as fichas dos membros, sem rosto nem expressões
+            data['members'] = [{k: v for k, v in m.items() if k not in ('mid', 'image', 'assets')} for m in data['members'] if isinstance(m, dict)]
+        if len(json.dumps(data)) > 400_000: raise ValueError('modelo grande demais')
+        ts = templates(); t = {'id': new_id('t'), 'name': name, 'group': bool(data.get('members')), 'data': data, 'at': time.time()}
+        ts.append(t); _write(_p('templates.json'), ts); return t
+
+
+def delete_template(tid):
+    with _lock:
+        ts = templates(); _write(_p('templates.json'), [t for t in ts if t['id'] != tid]); return {'ok': True}

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Oniria — servidor local (só biblioteca padrão). Página em http://127.0.0.1:8095
 Fala com o llama-server (chat, porta 8090; embeddings, 8091) e com o ComfyUI (8188) para os rostos."""
-import base64, io, json, math, os, random, re, sys, threading, time, urllib.request, urllib.error, urllib.parse, zlib, struct
+import base64, io, json, math, os, random, re, subprocess, sys, threading, time, urllib.request, urllib.error, urllib.parse, zlib, struct
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs
 
@@ -169,21 +169,233 @@ def chat_bot(c):
     return as_chat_bot(store.bot(c['bot']))
 
 
-def member_out(g, mid):
-    """copia um membro do grupo para fora, como personagem comum: a ficha dele, as expressões, os fatos que ele guarda
-    (os dele e os fixados nas conversas do grupo que citam o nome), e o mundo, os módulos e o catálogo do grupo"""
-    m = next((x for x in g.get('members') or [] if x['mid'] == mid), None)
-    if not m: raise ValueError('não encontrado')
+RATIO = {}                                                  # modelo → tokens reais / estimados (aprendido a cada contagem)
+
+
+def tok_ratio(cfg):
+    return RATIO.get(cfg.get('model'), 1.0)
+
+
+def count_tokens(cfg, msgs):
+    """tokens reais do prompt, contados pelo llama-server (modelo de chat + tokenizador); None se não deu"""
+    if not llm_ok(cfg['llm_url']): return None
+    try:
+        with llm_post('/apply-template', {'messages': msgs}, timeout=10) as r: text = json.load(r)['prompt']
+        with llm_post('/tokenize', {'content': text}, timeout=10) as r: return len(json.load(r)['tokens'])
+    except Exception as e:
+        print('contagem de tokens falhou:', e, file=sys.stderr); return None
+
+
+def learn_ratio(cfg, real, ctx):
+    if not real: RATIO.setdefault(cfg.get('model'), 1.0); return      # contagem falhou (llama antigo, sem /apply-template): não tenta de novo a cada resposta
+    raw = ctx['total'] / (ctx.get('ratio') or 1.0)                 # estimativa sem ajuste
+    if raw > 200: RATIO[cfg.get('model')] = max(0.5, min(1.6, real / raw + 0.04))   # +4%: a proporção varia um pouco de um prompt para outro
+
+
+RECALL = {}                                                 # conversa → (estado, lembranças): o painel redesenha várias vezes sem mudar nada
+
+
+def recall_for(c):
+    """lembranças da memória longa para a próxima resposta (guardadas enquanto a conversa não muda)"""
+    key = (len(c.get('msgs') or []), c.get('updated'))
+    hit = RECALL.get(c['id'])
+    if hit and hit[0] == key: return hit[1]
+    rec = []
+    try: rec = mem_recall(c)
+    except Exception as e: print('lembrança falhou:', e, file=sys.stderr)
+    RECALL[c['id']] = (key, rec); return rec
+
+
+def next_prompt(c, b=None, focus=''):
+    """o prompt da próxima resposta, como o envio monta (usado pelo envio, pelo medidor e por "Ver o prompt")"""
+    cfg = store.config(); b = b or chat_bot(c); rec = recall_for(c)
+    msgs, info = prompt.build(b, c, cfg, rec, focus, ratio=tok_ratio(cfg))
+    return cfg, rec, msgs, info
+
+
+def prompt_view(c):
+    """o prompt que a próxima resposta mandaria ao modelo (para a janela "Ver o prompt")"""
+    return {'messages': next_prompt(c)[2]}
+
+
+def write_for_user(c, b, hint=''):
+    """"escrever por mim": o modelo escreve a próxima fala de {{user}} (vai para a caixa, não é enviada)"""
+    cfg = store.config(); per = c.get('persona') or {}
+    msgs, _ = prompt.build(b, c, cfg, [], ratio=tok_ratio(cfg))
+    mine = [m['text'] for m in c['msgs'] if m['role'] == 'user'][-3:]
+    size = int(sum(len(x) for x in mine) / len(mine)) if mine else 200
+    ask = prompt.L(f"[Pausa no roleplay. Escreva agora a próxima mensagem de {{{{user}}}} (não de {{{{char}}}}), em primeira pessoa, como {{{{user}}}} escreveria: "
+                   f"ações em *itálico* e falas entre aspas, com cerca de {max(80, min(600, size))} caracteres. Siga a cena e o jeito de {{{{user}}}} nas mensagens anteriores. "
+                   "Responda só com o texto da mensagem, sem comentários.]",
+                   f"[Roleplay pause. Now write {{{{user}}}}'s next message (not {{{{char}}}}'s), in first person, the way {{{{user}}}} would write it: "
+                   f"actions in *italics* and speech in quotes, about {max(80, min(600, size))} characters long. Follow the scene and {{{{user}}}}'s manner in earlier messages. "
+                   "Reply with the message text only, no comments.]")
+    if hint: ask += prompt.L(f"\n[Ideia de {{{{user}}}} para a mensagem: {hint}]", f"\n[{{{{user}}}}'s idea for the message: {hint}]")
+    ask = prompt.subst(ask, b, per)
+    if msgs[-1]['role'] == 'user': msgs[-1]['content'] += '\n\n' + ask
+    else: msgs.append({'role': 'user', 'content': ask})
+    text = complete(msgs, 400, temperature=0.9)
+    text, *_ = prompt.parse_reply(text, b)
+    name = per.get('name') or ''
+    if name: text = re.sub(rf'^\**{re.escape(name)}\**\s*:\s*', '', text.strip())       # "Nome:" no começo
+    return {'text': text.strip()}
+
+
+def undo_effects(st, removed):
+    """desfaz no estado da conversa o que as mensagens tiradas mudaram: afinidade, afinidade do elenco e variáveis
+    (variável volta ao valor de antes da 1ª mudança tirada)"""
+    for m in removed:
+        if m.get('aff'): st['affinity'] = st.get('affinity', 0) - m['aff']
+        for nm, v in (m.get('aff_by') or {}).items(): st.setdefault('aff_by', {})[nm] = st['aff_by'].get(nm, 0) - v
+    for m in reversed(removed):
+        for k, (old, _new) in (m.get('vars') or {}).items(): st.setdefault('vars', {})[k] = old
+
+
+def truncate(c, m, n):
+    """deixa só as n primeiras mensagens (par do insert_msg): desfaz afinidade/variáveis das tiradas e tira resumo, diário e
+    memória longa que falavam delas. m = memória da conversa (quem chama grava)"""
+    undo_effects(c.setdefault('state', {}), c['msgs'][n:])
+    c['msgs'] = c['msgs'][:n]
+    if c.get('summarized', 0) > n: c['summary'] = ''; c['summarized'] = 0
+    c['diary'] = [x for x in c.get('diary') or [] if x.get('n', 0) <= n]
+    m['chunks'] = [x for x in m.get('chunks') or [] if x['z'] <= n]; m['upto'] = min(m.get('upto', 0), n)
+
+
+def branch_chat(c, i):
+    """conversa nova com tudo até a mensagem i (afinidade, variáveis e elenco desfeitos das respostas que ficaram de fora)"""
+    import copy
+    if not 0 <= i < len(c['msgs']): raise ValueError('mensagem não existe')
+    n = copy.deepcopy(c); n['id'] = store.new_id('c'); n['created'] = time.time(); n['title'] = c.get('title', ''); n.pop('alts', None)
+    m = copy.deepcopy(store.mem(c['id'])); truncate(n, m, i + 1)
+    store.save_chat(n); store.save_mem(n['id'], m)
+    return n
+
+
+def _fold(s):
+    """minúsculas e sem acento, letra por letra (mesmo tamanho: as posições valem para o texto original)"""
+    import unicodedata
+    if s.isascii(): return s.lower()                                 # caso comum: sem acento, sem normalizar letra por letra
+    def one(ch):
+        if not ch.strip(): return ' '
+        if ord(ch) < 0x0530: ch = unicodedata.normalize('NFD', ch)[0]     # só latim, grego e cirílico perdem o acento (kana e hangul ficam inteiros)
+        lo = ch.lower(); return lo if len(lo) == 1 else ch
+    return ''.join(one(ch) for ch in s)
+
+
+def search_chats(q, limit=80):
+    """busca nas conversas do perfil ativo: [{chat, bot, name, i, role, snip, updated}], as mais recentes primeiro"""
+    q = _fold(q.strip())
+    if len(q) < 2: return []
+    names = {b['id']: b['name'] for b in store.bots()}; out = []
+    for meta in store.chats(None, store.active()):
+        c = store.chat(meta['id']) or {}
+        for i, m in enumerate(c.get('msgs') or []):
+            t = m.get('text') or ''; k = _fold(t).find(q)
+            if k < 0: continue
+            a = max(0, k - 70); z = min(len(t), k + len(q) + 90)
+            out.append({'chat': c['id'], 'bot': c.get('bot'), 'name': names.get(c.get('bot'), '?'), 'i': i, 'role': m['role'], 'updated': c.get('updated', 0),
+                        'snip': ('…' if a else '') + t[a:z].replace('\n', ' ') + ('…' if z < len(t) else ''), 'at': k - a + (1 if a else 0), 'len': len(q)})
+            if len(out) >= limit: return out
+    return out
+
+
+def ctx_report(c):
+    """medidor de contexto: monta o prompt da próxima resposta e diz quanto cada parte ocupa. Com o modelo ligado,
+    o total é contado pelo próprio llama-server (modelo de chat + tokenizador); senão fica a estimativa"""
+    cfg, _, msgs, info = next_prompt(c)
+    x = dict(info['ctx'], exact=False); n = count_tokens(cfg, msgs)
+    if n:
+        x['real'] = n; x['exact'] = True; learn_ratio(cfg, n, x)
+    return x
+
+
+def member_bot(g, m, chat_facts=True):
+    """um membro do grupo como personagem comum: a ficha dele, as expressões, os fatos que ele guarda (os dele e, com
+    chat_facts, os fixados nas conversas do grupo que citam o nome), e o mundo, os módulos e o catálogo do grupo"""
     nm = m['name'].lower()
     facts = list(m.get('facts') or [])
-    for c in store.chats(g['id']):
+    for c in store.chats(g['id']) if chat_facts else []:
         for f in (store.chat(c['id']) or {}).get('facts') or []:
             if nm in f.lower() and f not in facts: facts.append(f)
     b = {k: v for k, v in m.items() if k != 'mid'}
     b.update({'facts': facts[:40], 'modules': g.get('modules') or {}, 'style': g.get('style'), 'lore': g.get('lore') or [], 'category': g.get('category', ''),
               'tags': g.get('tags') or [], 'game': g.get('game', ''), 'vars': g.get('vars') or [], 'intro': '', 'greetings': [], 'members': []})
     if b.get('assets') and b['modules']: b['modules'] = dict(b['modules'], expr=True)
-    return store.save_bot(b)
+    return b
+
+
+def member_out(g, mid):
+    """copia um membro do grupo para fora, como personagem comum"""
+    m = next((x for x in g.get('members') or [] if x['mid'] == mid), None)
+    if not m: raise ValueError('não encontrado')
+    return store.save_bot(member_bot(g, m))
+
+
+# ---------- exportar .charx (zip com card.json V3 e as imagens em assets/, como o RisuAI) ----------
+def _img(name):
+    try:
+        with open(os.path.join(store.D, 'images', os.path.basename(name or '')), 'rb') as f: return f.read()
+    except OSError: return None
+
+
+def _ext(name):
+    return (os.path.splitext(name or '')[1].lstrip('.') or 'png').lower()
+
+
+def charx_bytes(b):
+    """o personagem (ou grupo) num .charx. Grupo: outros apps veem um narrador com as fichas na descrição; o Oniria lê
+    os membros, com rosto e expressões, da extensão dreemy_like (as imagens deles ficam em assets/other/)"""
+    import zipfile
+    b = dict(store.blank_bot(), **b)
+    card = to_card(b); card.update(spec='chara_card_v3', spec_version='3.0'); d = card['data']
+    files, assets = {}, []
+    face = _img(b.get('image'))
+    if face:
+        p = f"assets/icon/image/main.{_ext(b['image'])}"; files[p] = face
+        assets.append({'type': 'icon', 'uri': 'embeded://' + p, 'name': 'main', 'ext': _ext(b['image'])})
+    for i, a in enumerate(b.get('assets') or []):
+        raw = _img(a.get('image'))
+        if not raw: continue
+        kind = 'emotion' if (a.get('kind') or 'emotion') == 'emotion' else 'other'
+        p = f"assets/{kind}/image/{i}.{_ext(a['image'])}"; files[p] = raw
+        assets.append({'type': 'emotion' if kind == 'emotion' else 'x-risu-asset', 'uri': 'embeded://' + p, 'name': a['name'], 'ext': _ext(a['image'])})
+    if b.get('members'):
+        out = []
+        for i, m in enumerate(b['members']):
+            mm = {k: v for k, v in m.items() if k not in ('image', 'assets')}
+            raw = _img(m.get('image'))
+            if raw:
+                p = f"assets/other/image/m{i}.{_ext(m['image'])}"; files[p] = raw; mm['image'] = 'embeded://' + p
+                assets.append({'type': 'x-risu-asset', 'uri': 'embeded://' + p, 'name': m['name'], 'ext': _ext(m['image']), 'x_oniria_member': i})
+            mm['assets'] = []
+            for j, a in enumerate(m.get('assets') or []):
+                raw = _img(a.get('image'))
+                if not raw: continue
+                p = f"assets/other/image/m{i}_{j}.{_ext(a['image'])}"; files[p] = raw
+                mm['assets'].append({'name': a['name'], 'kind': a.get('kind') or 'emotion', 'image': 'embeded://' + p})
+                assets.append({'type': 'emotion', 'uri': 'embeded://' + p, 'name': f"{m['name']}_{a['name']}", 'ext': _ext(a['image']), 'x_oniria_member': i})
+            out.append(mm)
+        d['extensions']['dreemy_like']['members'] = out
+    d['assets'] = assets
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, 'w', zipfile.ZIP_DEFLATED) as z:
+        z.writestr('card.json', json.dumps(card, ensure_ascii=False, indent=1))
+        for p, raw in files.items(): z.writestr(p, raw, compress_type=zipfile.ZIP_STORED)   # imagens já são comprimidas
+    return buf.getvalue()
+
+
+def group_zip(g):
+    """grupo em .zip: o .charx do grupo + um .charx por membro (personagem comum, sem os fatos das suas conversas)"""
+    import zipfile
+    buf = io.BytesIO(); used = set()
+    def fname(n):
+        f = re.sub(r'[^\w.-]+', '_', n).strip('_') or 'personagem'; k = f; i = 2
+        while k.lower() in used: k = f'{f}_{i}'; i += 1
+        used.add(k.lower()); return k + '.charx'
+    with zipfile.ZipFile(buf, 'w', zipfile.ZIP_STORED) as z:
+        z.writestr(fname(g['name']), charx_bytes(g))
+        for m in g.get('members') or []: z.writestr(fname(m['name']), charx_bytes(member_bot(g, m, chat_facts=False)))
+    return buf.getvalue()
 
 
 def group_from(ids):
@@ -218,12 +430,13 @@ def look_of(x, generic=True):
     return {'f': 'adult woman', 'm': 'adult man'}.get(gkind(x.get('gender')), 'adult person')
 
 
-def scene_prompt(c, b, nsfw):
-    """(tags, presentes) da cena atual. Pede ao modelo de texto; sem ele, usa só os personagens"""
+def scene_prompt(c, b, nsfw, upto=None):
+    """(tags, presentes) da cena até a mensagem `upto` (padrão: a última). Pede ao modelo de texto; sem ele, usa só os personagens"""
     per = c.get('persona') or {}; mem = b.get('_members') or [b]
     people = [{'name': m['name'], 'gender': m.get('gender'), 'age': m.get('age'), 'look': look_of(m)} for m in mem]
     people.append({'name': per.get('name') or 'User', 'gender': per.get('gender'), 'age': per.get('age'), 'look': look_of(per), 'user': True})
-    recent = [x for x in c.get('msgs') or [] if x['role'] not in ('image',)][-6:]
+    msgs = c.get('msgs') or []
+    recent = [x for x in msgs[:len(msgs) if upto is None else upto + 1] if x['role'] not in ('image',)][-6:]
     who = lambda x: (L_('Cena', 'Scene') if x['role'] == 'intro' else (b['name'] if x['role'] == 'bot' else per.get('name') or 'User'))
     story = '\n'.join(f"{who(x)}: {x['text'][-900:]}" for x in recent)[-3500:]
     def count(ps):
@@ -264,13 +477,30 @@ def strip_count(tags):
 def L_(pt, en): return en if store.en() else pt
 
 
+def insert_msg(c, at, msg):
+    """põe uma mensagem na posição `at` e anda com os índices guardados que ficam depois dela (resumo, diário, memória longa)"""
+    c['msgs'].insert(at, msg)
+    if c.get('summarized', 0) > at: c['summarized'] += 1
+    for x in c.get('diary') or []:
+        if x.get('n', 0) > at: x['n'] += 1
+    m = store.mem(c['id'])
+    if m.get('upto', 0) > at:
+        m['upto'] += 1
+        for ch in m.get('chunks') or []:
+            if ch['a'] >= at: ch['a'] += 1
+            if ch['z'] > at: ch['z'] += 1
+        store.save_mem(c['id'], m)
+
+
 def scene_image(c, b, d):
-    nsfw = nsfw_on(d.get('nsfw')); style = d.get('style') or 'anime'
-    tags, present = scene_prompt(c, b, nsfw)
+    """imagem da cena até a mensagem d['upto'] (padrão: a última); entra logo depois dela"""
+    nsfw = nsfw_on(d.get('nsfw')); style = d.get('style') or 'anime'; n = len(c['msgs'])
+    upto = d.get('upto'); upto = n - 1 if upto is None else max(0, min(n - 1, int(upto)))
+    tags, present = scene_prompt(c, b, nsfw, upto)
     if d.get('extra'): tags += ', ' + str(d['extra'])[:300]
     pos = f"{QUALITY}, {'' if nsfw else 'sfw, '}{STYLE_TAGS.get(style, style)}, {tags}"
     img = render(pos, neg_for(nsfw), 'cena', d.get('ckpt') or None)
-    c['msgs'].append({'role': 'image', 'text': '', 'image': img, 'who': present, 'prompt': pos})
+    insert_msg(c, upto + 1, {'role': 'image', 'text': '', 'image': img, 'who': present, 'prompt': pos})
     return store.save_chat(c)
 
 
@@ -440,7 +670,13 @@ def sample_of(ckpt):
     return ''
 
 
-def save_image(data, ext):
+def sniff_ext(raw):
+    """extensão da imagem pelos primeiros bytes (o nome do arquivo de fora não é confiável)"""
+    return '.png' if raw[:4] == b'\x89PNG' else '.webp' if raw[8:12] == b'WEBP' else '.gif' if raw[:4] == b'GIF8' else '.jpg'
+
+
+def save_image(data, ext=None):
+    ext = ext or sniff_ext(data)
     d = os.path.join(store.D, 'images'); os.makedirs(d, exist_ok=True)
     name = store.new_id('i') + ext
     with open(os.path.join(d, name), 'wb') as f: f.write(data)
@@ -471,6 +707,7 @@ def to_card(b):
 # ---------- importar: personagens (PNG, JSON V2/V3, .charx) e históricos de conversa (RisuAI, SillyTavern) ----------
 class NotOniria(ValueError): pass
 PENDING = {}                                  # históricos lidos, esperando a escolha do personagem
+PENDING_CARDS = {}                            # cartões com nome repetido, esperando o sim/não da página
 
 
 def parse_chats(raw, fname=''):
@@ -514,6 +751,7 @@ def card_from_charx(raw):
     if 'card.json' not in names: raise NotOniria('charx sem card.json')
     card = json.loads(z.read('card.json').decode('utf-8')); card['_zip'] = z
     img = None
+    if (card.get('data') or {}).get('assets'): return card, img       # o cartão diz quais são as imagens (o rosto é o asset 'icon')
     for n in names:
         if n.lower().startswith('assets/') and n.lower().endswith(('.png', '.webp', '.jpg', '.jpeg')) and ('icon' in n.lower() or img is None):
             img = (n, z.read(n))
@@ -576,19 +814,17 @@ def from_card(card, res=None):
     for a in d.get('assets') or []:
         uri = str(a.get('uri') or '')
         if a.get('type') == 'icon' and uri.startswith('data:') and ',' in uri:
-            raw = base64.b64decode(uri.split(',', 1)[1]); ext_ = '.webp' if raw[8:12] == b'WEBP' else '.png' if raw[:4] == b'\x89PNG' else '.jpg'
-            b['image'] = save_image(raw, ext_); break
+            b['image'] = save_image(base64.b64decode(uri.split(',', 1)[1])); break
     # imagens de expressão / cenas que vêm no cartão (V3: data.assets; o arquivo está no .charx ou em blocos do PNG)
     n_assets = 0
     if res:
         for a in d.get('assets') or []:
-            if a.get('type') == 'icon': continue
+            if a.get('type') == 'icon' or (ext and ext.get('members') and 'x_oniria_member' in a): continue   # expressões de membro: vão para o membro
             try: raw = res(str(a.get('uri') or ''), str(a.get('ext') or 'png'))
             except Exception: raw = None
             if not raw or len(b['assets']) >= 800: n_assets += bool(raw); continue
-            ext_ = '.webp' if raw[8:12] == b'WEBP' else '.png' if raw[:4] == b'\x89PNG' else '.gif' if raw[:3] == b'GIF' else '.jpg'
             b['assets'].append({'name': re.sub(r'\.(png|jpe?g|webp|gif|avif)$', '', str(a.get('name') or 'img'), flags=re.I)[:60],   # "Minette_shower.png" → "Minette_shower"
-                                'image': save_image(raw, ext_), 'kind': 'emotion' if a.get('type') == 'emotion' else 'image'})
+                                'image': save_image(raw), 'kind': 'emotion' if a.get('type') == 'emotion' else 'image'})
         if b['assets']: b['modules']['expr'] = True
         if n_assets: warn.append('assets:' + str(n_assets))
         if not b['image']:
@@ -596,7 +832,19 @@ def from_card(card, res=None):
                 if a.get('type') == 'icon':
                     try: raw = res(str(a.get('uri') or ''), str(a.get('ext') or 'png'))
                     except Exception: raw = None
-                    if raw: b['image'] = save_image(raw, '.webp' if raw[8:12] == b'WEBP' else '.png'); break
+                    if raw: b['image'] = save_image(raw); break
+    if ext and ext.get('members'):                             # grupo do Oniria: rosto e expressões de cada membro vêm do .charx
+        for m in b.get('members') or []:
+            if not isinstance(m, dict): continue
+            def get(uri):
+                uri = str(uri or '')
+                if not uri.startswith(('embeded://', 'embedded://', 'data:')) or not res: return ''
+                try: raw = res(uri, _ext(uri))
+                except Exception: raw = None
+                if not raw: return ''
+                return save_image(raw)
+            m['image'] = get(m.get('image')) if m.get('image') else ''
+            m['assets'] = [dict(a, image=img) for a in m.get('assets') or [] if isinstance(a, dict) for img in [get(a.get('image'))] if img]
     risu = exts.get('risuai') or {}
     if risu.get('customScripts') or risu.get('triggerscript') or risu.get('backgroundHTML') or '{{#' in str(d.get('first_mes', '')) or '<form' in str(d.get('first_mes', '')):
         warn.append('scripts')
@@ -641,9 +889,8 @@ def png_with_card(png, card, assets=None):
 def bot_assets(b):
     out = []
     for a in b.get('assets') or []:
-        try: raw = open(os.path.join(store.D, 'images', os.path.basename(a['image'])), 'rb').read()
-        except OSError: continue
-        out.append((a['name'], raw, os.path.splitext(a['image'])[1].lstrip('.') or 'png', a.get('kind') or 'emotion'))
+        raw = _img(a.get('image'))
+        if raw: out.append((a['name'], raw, _ext(a['image']), a.get('kind') or 'emotion'))
     return out
 
 
@@ -823,7 +1070,7 @@ def import_examples(lang):
             if f.endswith('.png'):
                 b = from_png_card(png_text_chunks(raw)); b['image'] = save_image(raw, '.png')
             else: b = from_card(json.loads(raw))
-            store.save_bot(b)
+            store.save_bot(dict(b, default=True))
         except Exception as e: print('exemplo', f, e, file=sys.stderr)
     default_group(lang)
 
@@ -846,12 +1093,86 @@ def default_group(lang=None):
             img = mem[0]['image']
             if g.get('image'):
                 img = save_image(open(os.path.join(ex, g['image']), 'rb').read(), os.path.splitext(g['image'])[1].lower())
-            store.save_bot(dict(g['group'], members=mem, image=img))
+            store.save_bot(dict(g['group'], members=mem, image=img, default=True))
         except Exception as e: print('grupo padrão', gf, e, file=sys.stderr)
 
 
+def default_names():
+    """{nome: textos} dos personagens e grupos padrão, nas duas línguas (para marcar os que vieram antes da marca 'default':
+    precisa do mesmo nome E da mesma descrição curta, abertura ou personalidade, para não pegar um cartão do usuário com o mesmo nome)"""
+    out = {}
+    def add(b): out.setdefault(store._key(b.get('name')), set()).update(x for x in (b.get('short'), b.get('intro'), b.get('personality')) if x)
+    for lg in ('pt', 'en'):
+        for b in default_sources(lg).values(): add(b)
+    return out
+
+
+# os personagens padrão seguem a língua da interface: pt → exemplos/pt, as outras → exemplos/en (só os que não foram editados)
+KEEP_ON_RELANG = {'id', 'created', 'updated', 'mid', 'image', 'assets', 'members', 'profiles', 'fav', 'folders', 'default', 'facts', 'card_extensions', 'img_style', 'img_prompt',
+                  'tags', 'category', 'modules', 'img_scene', 'img_gframe'}            # tags/categoria aparecem traduzidas na tela; módulos são escolha do usuário
+# campos de texto que a troca de língua reescreve: o padrão só troca de língua se TODOS estiverem iguais ao original (não editado)
+RELANG_CHECK = ('short', 'intro', 'personality', 'greetings', 'world', 'role', 'game', 'appearance', 'background', 'examples', 'identity', 'interaction',
+                'description', 'secrets', 'lore', 'vars', 'cast', 'style', 'post', 'note', 'system_extra', 'age', 'gender')
+
+
+def _unedited(o, b):
+    same = lambda x, y: json.dumps(x if x not in (None, '') else '', sort_keys=True, ensure_ascii=False) == json.dumps(y if y not in (None, '') else '', sort_keys=True, ensure_ascii=False)
+    if not all(same(o.get(k), b.get(k)) for k in RELANG_CHECK): return False
+    om, bm = o.get('members') or [], b.get('members') or []
+    return len(om) == len(bm) and all(_unedited(x, y) for x, y in zip(om, bm))
+
+
+def default_sources(lg):
+    """{arquivo: cartão} dos padrão numa língua; os grupos já com os membros"""
+    ex = os.path.join(R, 'exemplos', lg); out = {}
+    files = sorted(os.listdir(ex)) if os.path.isdir(ex) else []
+    for f in files:
+        if f.endswith('.png') and not f.startswith('grupo'): out[f] = from_png_card(png_text_chunks(open(os.path.join(ex, f), 'rb').read()))
+    for f in files:
+        if f.startswith('grupo') and f.endswith('.json'):
+            g = json.load(open(os.path.join(ex, f), encoding='utf-8'))
+            out[f] = dict(g['group'], members=[dict(out[mf], **(g['members'].get(out[mf]['name']) or {})) for mf in g['files']])
+    return out
+
+
+def _relang(b, src):
+    s = store.clean_member(src) if 'mid' in b and 'members' not in b else store.clean_bot(src); n = dict(b)
+    n.update({k: v for k, v in s.items() if k not in KEEP_ON_RELANG})
+    sa = s.get('assets') or []                                     # expressões: mesma ordem, nome na outra língua, mesma imagem
+    n['assets'] = [dict(a, name=sa[i]['name']) if i < len(sa) else a for i, a in enumerate(b.get('assets') or [])]
+    if b.get('members'): n['members'] = [_relang(m, s['members'][i]) if i < len(s['members']) else m for i, m in enumerate(b['members'])]
+    return n
+
+
+def sync_defaults(lang=None, boot=False):
+    to = 'pt' if (lang or store.lang()) == 'pt' else 'en'; frm = 'en' if to == 'pt' else 'pt'
+    if boot and store.config().get('defaults_lang') == to: return 0    # na abertura, só se a língua mudou desde a última vez
+    src = {to: default_sources(to), frm: default_sources(frm)}; n = 0
+    for b in store.bots():
+        if not b.get('default'): continue
+        for f, old in src[frm].items():
+            if store._key(old['name']) != store._key(b['name']) or f not in src[to]: continue
+            o = store.clean_bot(old)
+            if _unedited(o, b):                                    # igual ao original em tudo o que a troca reescreve: não foi editado
+                store.put_bot(_relang(b, src[to][f])); n += 1
+            break
+    store.set_config({'defaults_lang': to})
+    return n
+
+
+def reset(what):
+    if what == 'profiles': store.reset_profiles()
+    elif what == 'bots': store.reset_bots(False)
+    elif what == 'bots_all': store.reset_bots(True)
+    elif what in ('all', 'all_defaults'):
+        store.reset_all(what == 'all')
+        if what == 'all_defaults': import_examples(store.lang())   # os padrão voltam já
+    else: raise ValueError('não existe')
+    PENDING_CARDS.clear(); return {'ok': True}
+
+
 # ---------- mensagens de erro em inglês (a interface traduz o resto) ----------
-ERR_EN = [('A pasta precisa de nome', 'The folder needs a name'), ('A pasta precisa de pelo menos uma tag', 'The folder needs at least one tag'), ('pasta não existe', 'folder not found'), ('conversa não existe', 'chat not found'), ('não encontrado', 'not found'), ('não existe', 'does not exist'), ('o personagem precisa de um rosto PNG', 'the character needs a PNG portrait'),
+ERR_EN = sorted([('O modelo precisa de nome', 'The template needs a name'), ('modelo grande demais', 'template too large'), ('só para grupos', 'groups only'), ('mensagem não existe', 'message not found'), ('O modelo não escreveu nada. Tente de novo.', 'The model wrote nothing. Try again.'), ('A pasta precisa de nome', 'The folder needs a name'), ('A pasta precisa de pelo menos uma tag', 'The folder needs at least one tag'), ('pasta não existe', 'folder not found'), ('conversa não existe', 'chat not found'), ('não encontrado', 'not found'), ('não existe', 'does not exist'), ('o personagem precisa de um rosto PNG', 'the character needs a PNG portrait'),
           ('o modelo demorou demais para carregar', 'the model took too long to load'), ('O modelo está desligado', 'The model is off'), ('serviço desligado: ', 'service is off: '),
           ('o modelo fechou ao carregar (veja logs/llm.log; pouca memória de vídeo? tente um modelo menor)', 'the model crashed while loading (see logs/llm.log; not enough VRAM? try a smaller model)'),
           ('ComfyUI não configurado (menu do modelo → Imagens)', 'ComfyUI is not set up (model menu → Images)'), ('falta o llama.cpp (configure ou baixe na tela inicial)', 'llama.cpp is missing (set it up or download it on the start screen)'),
@@ -860,25 +1181,31 @@ ERR_EN = [('A pasta precisa de nome', 'The folder needs a name'), ('A pasta prec
           ('o ComfyUI demorou demais para abrir', 'ComfyUI took too long to start'), ('o ComfyUI demorou demais', 'ComfyUI took too long'), ('o ComfyUI fechou ao abrir (veja logs/comfy.log)', 'ComfyUI crashed on start (see logs/comfy.log)'),
           ('o ComfyUI terminou sem imagem', 'ComfyUI finished without an image'), ('o pacote não tem llama-server', 'the package has no llama-server'), ('arquivo não encontrado', 'file not found'),
           ('Personagem não existe', 'Character not found'), ('escolha antes a pasta do ComfyUI', 'choose the ComfyUI folder first'), ('essa pasta não tem o main.py do ComfyUI', "this folder doesn't have ComfyUI's main.py"),
-          ('id inválido', 'invalid id'), ('O personagem precisa de nome', 'The character needs a name'), ('o ComfyUI só enxerga imagens na pasta models/checkpoints dele: escolha "Mover"', 'ComfyUI only sees images in its models/checkpoints folder: choose "Move"'),
+          ('id inválido', 'invalid id'), ('O perfil principal não pode ser apagado: passe a estrela para outro antes', 'The main profile cannot be deleted: give the star to another one first'), ('Perfil não existe', 'Profile not found'), ('Precisa ficar pelo menos um perfil', 'At least one profile must remain'), ('O personagem desta conversa está na lixeira: restaure ele primeiro', "This chat's character is in the trash: restore it first"), ('O personagem precisa de nome', 'The character needs a name'), ('o ComfyUI só enxerga imagens na pasta models/checkpoints dele: escolha "Mover"', 'ComfyUI only sees images in its models/checkpoints folder: choose "Move"'),
           ('o modelo precisa ser um arquivo .gguf', 'the model must be a .gguf file'), ('tipo inválido', 'invalid type'), ('campo inválido', 'invalid field'), ('escolha pelo menos 2 personagens', 'pick at least 2 characters'),
           ('a pasta tem mudanças locais no código (pasta de desenvolvimento?); atualize com git', 'the folder has local code changes (development copy?); update with git'),
           ('git pull falhou: ', 'git pull failed: '),
           ('Formato não reconhecido: o arquivo não é um personagem (cartão .png, .json V2/V3 ou .charx) nem um histórico de conversas (RisuAI ou SillyTavern).', 'Unrecognized format: the file is neither a character (.png card, V2/V3 .json or .charx) nor a chat history (RisuAI or SillyTavern).'),
           ('Essa imagem não tem ficha de personagem dentro (não é um cartão).', 'This image has no character sheet inside (it is not a card).'), ('Importação expirou; escolha o arquivo de novo.', 'Import expired; choose the file again.'), ('o pacote baixado não parece ser o Oniria', "the downloaded package doesn't look like Oniria"),
-
-          ('nenhum programa de imagens configurado (menu do modelo → Imagens); dá para enviar uma imagem pronta', 'no image program set up (model menu → Images); you can upload a ready-made image instead')]
+          ('nenhum programa de imagens configurado (menu do modelo → Imagens); dá para enviar uma imagem pronta', 'no image program set up (model menu → Images); you can upload a ready-made image instead')], key=lambda x: -len(x[0]))   # as mais longas primeiro
 
 
 def tr(msg):
     if not store.en() or not isinstance(msg, str): return msg
-    for pt, en in sorted(ERR_EN, key=lambda x: -len(x[0])): msg = msg.replace(pt, en)
+    for pt, en in ERR_EN: msg = msg.replace(pt, en)
     return msg
 
 
 # ---------- HTTP ----------
 class H(BaseHTTPRequestHandler):
     protocol_version = 'HTTP/1.1'
+
+    def send_download(self, data, ctype, name):
+        """download com o nome do personagem (nome com acento ou outro alfabeto vai em filename*, UTF-8)"""
+        safe = re.sub(r'[^A-Za-z0-9._-]+', '_', name).strip('_') or 'oniria'
+        self.send_response(200); self.send_header('Content-Type', ctype)
+        self.send_header('Content-Disposition', f"attachment; filename=\"{safe}\"; filename*=UTF-8''{urllib.parse.quote(name, safe='')}")
+        self.send_header('Content-Length', str(len(data))); self.end_headers(); self.wfile.write(data)
 
     def log_message(self, *a): pass
 
@@ -951,25 +1278,44 @@ class H(BaseHTTPRequestHandler):
                                        'loading': LOAD['phase'] == 'loading', 'has_comfy': bool(cfg.get('img_backend')), 'nsfw': nsfw_on()})
             if p == '/api/config': return self.send_json(store.config())
             if p == '/api/user': return self.send_json(store.user())
-            if p == '/api/bots': import_examples(q.get('lang', [''])[0]); return self.send_json(store.bots())
+            if p == '/api/profiles': return self.send_json(store.profiles())
+            if p == '/api/bots':
+                import_examples(q.get('lang', [''])[0]); st = {}
+                pid = store.active()                               # só os personagens e as conversas do perfil atual
+                for c in store.chats(None, pid):                   # nº de conversas e a última, para o card
+                    n, last = st.get(c['bot'], (0, 0)); st[c['bot']] = (n + 1, max(last, c['updated']))
+                return self.send_json([dict(b, stats={'chats': st[b['id']][0], 'last': st[b['id']][1]}) if b['id'] in st else b
+                                       for b in store.bots() if pid in (b.get('profiles') or [])])
+            if p == '/api/trash': return self.send_json(store.trash_of(store.active()))
             if p == '/api/folders': return self.send_json(store.folders())
+            if p == '/api/templates': return self.send_json(store.templates())
             if p.startswith('/api/bots/') and p.endswith('/card.json'):
                 b = store.bot(p.split('/')[3])
                 if not b: return self.send_json({'error': 'não existe'}, 404)
-                data = json.dumps(to_card(b), ensure_ascii=False, indent=1).encode(); fn = re.sub(r'[^\w.-]+', '_', b['name']) + '.json'
-                self.send_response(200); self.send_header('Content-Type', 'application/json'); self.send_header('Content-Disposition', f'attachment; filename="{fn}"')
-                self.send_header('Content-Length', str(len(data))); self.end_headers(); self.wfile.write(data); return
+                return self.send_download(json.dumps(to_card(b), ensure_ascii=False, indent=1).encode(), 'application/json', b['name'] + '.json')
+            m = re.fullmatch(r'/api/bots/([a-z0-9_-]+)/(card\.charx|cards\.zip)', p)
+            if m:
+                b = store.bot(m.group(1))
+                if not b: return self.send_json({'error': 'não existe'}, 404)
+                if m.group(2) == 'cards.zip':
+                    if not b.get('members'): return self.send_json({'error': 'só para grupos'}, 400)
+                    return self.send_download(group_zip(b), 'application/zip', b['name'] + '.zip')
+                return self.send_download(charx_bytes(b), 'application/zip', b['name'] + '.charx')
             if p.startswith('/api/bots/') and p.endswith('/card.png'):
                 b = store.bot(p.split('/')[3])
                 if not b or not b.get('image', '').endswith('.png'): return self.send_json({'error': 'o personagem precisa de um rosto PNG'}, 400)
                 with open(os.path.join(store.D, 'images', b['image']), 'rb') as f: png = f.read()
-                data = png_with_card(png, to_card(b), bot_assets(b)); fn = re.sub(r'[^\w.-]+', '_', b['name']) + '.png'
-                self.send_response(200); self.send_header('Content-Type', 'image/png'); self.send_header('Content-Disposition', f'attachment; filename="{fn}"')
-                self.send_header('Content-Length', str(len(data))); self.end_headers(); self.wfile.write(data); return
+                return self.send_download(png_with_card(png, to_card(b), bot_assets(b)), 'image/png', b['name'] + '.png')
             if p.startswith('/api/bots/'):
                 b = store.bot(p.split('/')[3]); return self.send_json(b) if b else self.send_json({'error': 'não existe'}, 404)
             if p == '/api/chats':
-                return self.send_json(store.chats(q.get('bot', [None])[0]))
+                return self.send_json(store.chats(q.get('bot', [None])[0], store.active()))
+            m = re.fullmatch(r'/api/chats/([a-z0-9_-]+)/(context|prompt)', p)
+            if m:
+                c = store.chat(m.group(1))
+                if not c: return self.send_json({'error': 'não existe'}, 404)
+                return self.send_json(ctx_report(c) if m.group(2) == 'context' else prompt_view(c))
+            if p == '/api/search': return self.send_json(search_chats(q.get('q', [''])[0]))
             if p.startswith('/api/chats/'):
                 c = store.chat(p.split('/')[3]); return self.send_json(c) if c else self.send_json({'error': 'não existe'}, 404)
             return self.send_json({'error': 'não encontrado'}, 404)
@@ -980,9 +1326,13 @@ class H(BaseHTTPRequestHandler):
         p = urlparse(self.path).path
         if self.foreign(True): return self.send_json({'error': 'origem não permitida'}, 403)
         try:
-            if p.startswith('/api/bots/'): store.delete_bot(p.split('/')[3]); return self.send_json({'ok': True})
-            if p.startswith('/api/chats/'): store.delete_chat(p.split('/')[3]); return self.send_json({'ok': True})
-            if p.startswith('/api/folders/'): store.delete_folder(p.split('/')[3]); return self.send_json({'ok': True})
+            if p.startswith('/api/bots/'): return self.send_json(store.trash_bot(p.split('/')[3]))          # apagar = mandar para a lixeira
+            if p.startswith('/api/chats/'): return self.send_json(store.trash_chat(p.split('/')[3]))
+            if p.startswith('/api/templates/'): return self.send_json(store.delete_template(p.split('/')[3]))
+            if p.startswith('/api/folders/'): return self.send_json(store.trash_folder(p.split('/')[3]))
+            if p == '/api/trash': return self.send_json({'gone': store.purge(None, store.active())})           # esvaziar a lixeira deste perfil
+            if p.startswith('/api/trash/'): return self.send_json({'gone': store.purge(p.split('/')[3], store.active())})
+            if p.startswith('/api/profiles/'): return self.send_json(store.delete_profile(p.split('/')[3]))
         except ValueError as e:
             return self.send_json({'error': str(e)}, 400)
         return self.send_json({'error': 'não encontrado'}, 404)
@@ -991,7 +1341,12 @@ class H(BaseHTTPRequestHandler):
         p = urlparse(self.path).path
         if self.foreign(True): return self.send_json({'error': 'origem não permitida'}, 403)
         try:
-            if p == '/api/config': return self.send_json(store.set_config(self.jbody()))
+            if p == '/api/config':
+                d = self.jbody(); old = store.lang(); out = store.set_config(d)
+                if d.get('lang') and d['lang'] != old:
+                    try: sync_defaults(d['lang'])
+                    except Exception as e: print('língua dos padrão:', e, file=sys.stderr)
+                return self.send_json(out)
             if p == '/api/model':                                # troca o modelo (a página mostra a tela de loading)
                 d = self.jbody(); name = d.get('model')
                 if d.get('kind') == 'emb':
@@ -1030,10 +1385,18 @@ class H(BaseHTTPRequestHandler):
                 engine.stop_all(); self.send_json({'ok': True})   # desliga antes de responder: quem chamou pode fechar em seguida
                 threading.Timer(0.3, lambda: os._exit(0)).start(); return
             if p == '/api/user': return self.send_json(store.set_user(self.jbody()))
+            if p == '/api/profiles': d = self.jbody(); return self.send_json(store.new_profile(d, d.get('inherit') or []))
+            if re.fullmatch(r'/api/profiles/[a-z0-9_-]+/use', p): return self.send_json(store.use_profile(p.split('/')[3]))
+            if re.fullmatch(r'/api/profiles/[a-z0-9_-]+/main', p): return self.send_json(store.set_main(p.split('/')[3]))
+            if re.fullmatch(r'/api/bots/[a-z0-9_-]+/independent', p): return self.send_json(store.make_independent(p.split('/')[3]))
+            if re.fullmatch(r'/api/trash/[a-z0-9_-]+/restore', p): return self.send_json(store.restore(p.split('/')[3]))
+            if p == '/api/reset': return self.send_json(reset(str(self.jbody().get('what') or '')))
+            if p == '/api/open-data': return self.send_json(open_folder(store.D))
             if p == '/api/bots': return self.send_json(store.save_bot(self.jbody()))
             if re.fullmatch(r'/api/bots/[a-z0-9_-]+', p): return self.send_json(store.save_bot(self.jbody(), p.split('/')[3]))
             if p == '/api/groups': return self.send_json(group_from(self.jbody().get('bots') or []))
             if p == '/api/folders': return self.send_json(store.save_folder(self.jbody()))
+            if p == '/api/templates': return self.send_json(store.save_template(self.jbody()))
             m = re.fullmatch(r'/api/bots/([a-z0-9_-]+)/meta', p)
             if m: return self.send_json(store.set_meta(m.group(1), self.jbody()))
             m = re.fullmatch(r'/api/bots/([a-z0-9_-]+)/members/([a-z0-9]+)/copy', p)
@@ -1061,7 +1424,7 @@ class H(BaseHTTPRequestHandler):
                             if uri.startswith('data:') and ',' in uri: return base64.b64decode(uri.split(',', 1)[1])
                             return None
                         b = from_card(card, res)
-                        if img: b['image'] = save_image(img[1], os.path.splitext(img[0])[1].lower())
+                        if img and not b.get('image'): b['image'] = save_image(img[1])   # cartão sem lista de assets: 1ª imagem do zip
                     else:
                         chats = parse_chats(raw, fname)
                         if chats is not None:                      # histórico: a página pergunta em qual personagem colocar
@@ -1070,6 +1433,23 @@ class H(BaseHTTPRequestHandler):
                         try: b = from_card(json.loads(raw))
                         except ValueError: return self.send_json({'error': bad}, 400)
                 except NotOniria: return self.send_json({'error': bad}, 400)
+                pid = store.active(); nk = store._key(b.get('name'))
+                dup = next((x for x in store.bots() if pid in (x.get('profiles') or []) and store._key(x.get('name')) == nk), None)
+                if dup:                                    # já tem um com esse nome: a página pergunta antes de salvar
+                    key = store.new_id('c'); PENDING_CARDS[key] = b
+                    return self.send_json({'dup': {'id': dup['id'], 'name': dup['name']}, 'key': key})
+                warn = b.pop('_warn', []); saved = store.save_bot(b)
+                return self.send_json(dict(saved, warnings=warn))
+            if p == '/api/import/confirm':                       # resposta ao aviso de duplicado: salvar mesmo assim ou descartar
+                d = self.jbody(); b = PENDING_CARDS.pop(d.get('key', ''), None)
+                if b is None: return self.send_json({'error': 'Importação expirou; escolha o arquivo de novo.'}, 400)
+                if not d.get('keep'):
+                    mem = [m for m in b.get('members') or [] if isinstance(m, dict)]                 # grupo .charx: rostos e expressões dos membros também
+                    for img in [b.get('image')] + [a.get('image') for a in b.get('assets') or []] + [m.get('image') for m in mem] + [a.get('image') for m in mem for a in m.get('assets') or []]:
+                        if img and re.fullmatch(r'i[a-z0-9]+\.[a-z]+', img):
+                            try: os.remove(os.path.join(store.D, 'images', img))
+                            except OSError: pass
+                    return self.send_json({'ok': True})
                 warn = b.pop('_warn', []); saved = store.save_bot(b)
                 return self.send_json(dict(saved, warnings=warn))
             if p == '/api/import/chats':                         # coloca o histórico lido num personagem (existente ou novo, só com o nome)
@@ -1082,8 +1462,7 @@ class H(BaseHTTPRequestHandler):
                     store.save_chat(ch); ids.append(ch['id'])
                 return self.send_json({'bot': bid, 'chats': ids})
             if p == '/api/upload':
-                raw = self.body(); ext = '.png' if raw[:4] == b'\x89PNG' else '.webp' if raw[8:12] == b'WEBP' else '.gif' if raw[:4] == b'GIF8' else '.jpg'
-                return self.send_json({'image': save_image(raw, ext)})
+                return self.send_json({'image': save_image(self.body())})
             if p == '/api/expressions':
                 d = self.jbody(); return self.send_json({'assets': expression_set(d.get('style', 'anime'), d.get('prompt', ''))})
             if p == '/api/portrait':
@@ -1092,7 +1471,7 @@ class H(BaseHTTPRequestHandler):
             if p == '/api/chats':
                 d = self.jbody(); g = d.get('greeting')
                 return self.send_json(store.new_chat(d['bot'], d.get('persona'), g if isinstance(g, int) else None))
-            m = re.fullmatch(r'/api/chats/([a-z0-9_-]+)/(send|regen|continue|edit|cut|persona|facts|state|scene)', p)
+            m = re.fullmatch(r'/api/chats/([a-z0-9_-]+)/(send|regen|continue|edit|cut|persona|facts|note|diary|write|branch|state|scene)', p)
             if m: return self.chat_action(m.group(1), m.group(2))
         except (ValueError, KeyError) as e:
             return self.send_json({'error': str(e)}, 400)
@@ -1111,14 +1490,31 @@ class H(BaseHTTPRequestHandler):
         if act == 'edit':
             i = int(d['i']); c['msgs'][i]['text'] = str(d['text']); return self.send_json(store.save_chat(c))
         if act == 'cut':                                          # apaga dali para baixo
-            c['msgs'] = c['msgs'][:int(d['i'])]; c['summarized'] = min(c.get('summarized', 0), len(c['msgs']))
-            m = store.mem(cid); m['chunks'] = [x for x in m['chunks'] if x['z'] <= len(c['msgs'])]; m['upto'] = min(m.get('upto', 0), len(c['msgs'])); store.save_mem(cid, m)
+            m = store.mem(cid); truncate(c, m, max(0, min(len(c['msgs']), int(d['i'])))); store.save_mem(cid, m)
             return self.send_json(store.save_chat(c))
         if act == 'persona':                                     # "Você" só desta conversa (o padrão fica em /api/user)
             keys = ('name', 'gender', 'age', 'relation', 'appearance', 'about', 'image', 'img_prompt')
             c['persona'].update({k: str(v)[:2000] for k, v in d.items() if k in keys}); return self.send_json(store.save_chat(c))
         if act == 'facts':
             c['facts'] = [str(x)[:500] for x in d.get('facts', []) if str(x).strip()][:40]; return self.send_json(store.save_chat(c))
+        if act == 'note':                                        # nota só desta conversa: entra perto da resposta, em todo turno
+            c['note'] = str(d.get('note') or '').strip()[:2000]; return self.send_json(store.save_chat(c))
+        if act == 'write':                                       # "escrever por mim": texto para a caixa, sem enviar
+            try: return self.send_json(write_for_user(c, b, str(d.get('hint') or '')[:500]))
+            except urllib.error.URLError: return self.send_json({'error': tr('O modelo está desligado.')}, 503)
+        if act == 'branch': return self.send_json(branch_chat(c, int(d.get('i', -1))))
+        if act == 'diary':                                       # diário do personagem: escrever entrada nova ou apagar uma
+            c.setdefault('diary', [])
+            if d.get('delete'):
+                c['diary'] = [x for x in c['diary'] if x['id'] != d['delete']]; return self.send_json(store.save_chat(c))
+            who = str(d.get('who') or '')[:80] or None
+            try: text = complete(prompt.diary_messages(b, c, who), 900, temperature=0.8).strip()
+            except urllib.error.URLError: return self.send_json({'error': tr('O modelo está desligado.')}, 503)
+            text, *_ = prompt.parse_reply(text, b)
+            if not text: return self.send_json({'error': tr('O modelo não escreveu nada. Tente de novo.')}, 502)
+            name = who if who and any(m['name'] == who for m in b.get('_members') or []) else ((b.get('_members') or [{}])[0].get('name') or b['name'])
+            c['diary'].append({'id': store.new_id('d'), 'at': int(time.time()), 'n': len(c['msgs']), 'who': name, 'text': text[:8000]})
+            return self.send_json(store.save_chat(c))
         if act == 'state':
             st = c.setdefault('state', {})
             if 'affinity' in d: st['affinity'] = max(-100, min(100, int(d['affinity'])))
@@ -1131,19 +1527,15 @@ class H(BaseHTTPRequestHandler):
             if text: c['msgs'].append({'role': 'user', 'text': text, **({'roll': True} if r else {})})
         elif act == 'regen':
             if c['msgs'] and c['msgs'][-1]['role'] == 'bot':
-                last = c['msgs'].pop(); c.setdefault('alts', []).append(last['text']); st = c.setdefault('state', {})
-                if last.get('aff'): st['affinity'] = st.get('affinity', 0) - last['aff']
-                for nm, v in (last.get('aff_by') or {}).items(): st.setdefault('aff_by', {})[nm] = st['aff_by'].get(nm, 0) - v
-                for k, (old, _new) in (last.get('vars') or {}).items(): st.setdefault('vars', {})[k] = old
+                last = c['msgs'].pop(); c.setdefault('alts', []).append(last['text']); undo_effects(c.setdefault('state', {}), [last])
         focus = str(d.get('focus') or '')[:60] if b.get('_members') else ''
         return self.stream_reply(c, b, cont=(act == 'continue'), focus=focus)
 
     def stream_reply(self, c, b, cont=False, focus=''):
-        cfg = store.config()
-        recalled = []
-        try: recalled = mem_recall(c)
-        except Exception as e: print('lembrança falhou:', e, file=sys.stderr)
-        msgs, info = prompt.build(b, c, cfg, recalled, focus)
+        cfg, recalled, msgs, info = next_prompt(c, b, focus)
+        if cfg.get('model') not in RATIO:                          # 1ª resposta com este modelo: mede o tokenizador e refaz o corte
+            n = count_tokens(cfg, msgs); learn_ratio(cfg, n, info['ctx'])
+            if n: msgs, info = prompt.build(b, c, cfg, recalled, focus, ratio=tok_ratio(cfg))
         if cont and msgs[-1]['role'] == 'assistant':
             msgs.append({'role': 'user', 'content': '(continue de onde parou, sem repetir)'})
         body = dict(sampling(cfg), messages=msgs, max_tokens=cfg['max_tokens'], stream=True)
@@ -1201,6 +1593,13 @@ class H(BaseHTTPRequestHandler):
         threading.Thread(target=after_reply, args=(c['id'],), daemon=True).start()
 
 
+def open_folder(path):
+    """abre a pasta no gerenciador de arquivos do sistema (só a pasta de dados; nada vindo do pedido)"""
+    if sys.platform.startswith('win'): os.startfile(path)
+    else: subprocess.Popen(['open' if sys.platform == 'darwin' else 'xdg-open', path], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    return {'ok': True, 'path': path}
+
+
 def comfy_ok():
     try:
         with urllib.request.urlopen(store.config()['comfy_url'] + '/system_stats', timeout=2) as r: return r.status == 200
@@ -1215,6 +1614,15 @@ if __name__ == '__main__':
     except Exception as e: print('migração de grupos:', e, file=sys.stderr)
     try: store.migrate_132()
     except Exception as e: print('conversão 1.3.2:', e, file=sys.stderr)
+    store.start_session()                                           # abre no perfil principal
+    try: store.migrate_15()
+    except Exception as e: print('conversão 1.5.0:', e, file=sys.stderr)
+    try:
+        if not store.config().get('defaults_marked'): store.mark_defaults(default_names())     # uma vez só (lê todos os exemplos)
+    except Exception as e: print('marcar padrão:', e, file=sys.stderr)
+    try: sync_defaults(boot=True)
+    except Exception as e: print('língua dos padrão:', e, file=sys.stderr)
+    store.empty_trash()                                             # o que ficou na lixeira da última vez some de vez
     if store.config().get('examples_done'): default_group()      # quem já tinha os exemplos ganha os grupos novos (os novos usuários, junto com os exemplos)
     import signal as _sig, atexit
     atexit.register(engine.stop_all)

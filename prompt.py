@@ -206,7 +206,7 @@ def _modules(P, b, c, cfg, recalled, lore, per, st, mods):
         if mods.get('affinity'):
             ab = st.get('aff_by') or {}
             P.append(L("Afinidade de cada um por {{user}}: ", "Each one's affinity for {{user}}: ") + ', '.join(f"{x['name']} {ab.get(x['name'], 0)}" for x in cast)
-                     + L(f". Quando mudar, inclua na marca de afinidade: <afinidade>{{{{char}}}}:+N; Nome:-N</afinidade>.", f". When it changes, include it in the affinity tag: <affinity>{{{{char}}}}:+N; Name:-N</affinity>."))
+                     + L(". Quando mudar, inclua na marca de afinidade: <afinidade>{{char}}:+N; Nome:-N</afinidade>.", ". When it changes, include it in the affinity tag: <affinity>{{char}}:+N; Name:-N</affinity>."))
     vs = b.get('vars') or []
     if mods.get('status') and vs:
         cur = st.get('vars') or {}
@@ -248,20 +248,24 @@ def note_text(b, c):
     return subst(n, b, per)
 
 
-def build(b, c, cfg, recalled=None, focus=''):
-    """mensagens para o /v1/chat/completions, cortando o histórico pelo orçamento de tokens"""
+def build(b, c, cfg, recalled=None, focus='', ratio=1.0):
+    """mensagens para o /v1/chat/completions, cortando o histórico pelo orçamento de tokens.
+    ratio = tokens reais / estimados, medido pelo servidor no modelo atual (a estimativa len/3,3 erra conforme o tokenizador)"""
+    def est(s): return int(est_tokens(s) * ratio)
     msgs = c.get('msgs') or []
     recent = ' '.join(m.get('text', '') for m in msgs[-6:])
     lore = lore_hits(b, recent)
     sysm = system_prompt(b, c, cfg, recalled, lore)
-    budget = cfg['ctx'] - cfg['max_tokens'] - est_tokens(sysm) - 200
+    ss = est(sysm); budget = cfg['ctx'] - cfg['max_tokens'] - ss - 300
     start = c.get('summarized', 0) if c.get('summary') else 0
-    hist, used = [], 0
-    for m in reversed(msgs[start:] if start < len(msgs) else msgs[-4:]):
+    hist, used, first = [], 0, len(msgs)
+    base = start if start < len(msgs) else max(0, len(msgs) - 4)
+    for k in range(len(msgs) - 1, base - 1, -1):
+        m = msgs[k]
         if m['role'] in ('intro', 'image'): continue
-        t = est_tokens(m['text'])
+        t = est(m['text'])
         if used + t > budget and hist: break
-        hist.append(m); used += t
+        hist.append(m); used += t; first = k                       # first = índice da mensagem mais antiga que entrou
     hist.reverse()
     out = [{'role': 'system', 'content': sysm}]
     for m in hist:
@@ -280,6 +284,9 @@ def build(b, c, cfg, recalled=None, focus=''):
     post = subst(b.get('post') or '', b, c.get('persona') or {})
     if post and out[-1]['role'] == 'user':                     # instrução do cartão que vale em todo turno (perto da resposta)
         out[-1]['content'] += f"\n\n[{post}]"
+    cnote = subst(c.get('note') or '', b, c.get('persona') or {})
+    if cnote and out[-1]['role'] == 'user':                    # nota da conversa (painel do chat): vale em todo turno, só aqui
+        out[-1]['content'] += L(f"\n\n[Nota desta conversa: {cnote}]", f"\n\n[Note for this chat: {cnote}]")
     note = note_text(b, c)
     if note and cfg.get('note_every') and nb and nb % cfg['note_every'] == 0 and out[-1]['role'] == 'user':
         out[-1]['content'] += f"\n\n[{note}]"
@@ -293,7 +300,18 @@ def build(b, c, cfg, recalled=None, focus=''):
     if out[-1]['role'] == 'user' and lg != store.lang():        # língua diferente da interface: avisa perto da resposta
         n = LANG_NAMES.get(lg, (lg, lg))
         out[-1]['content'] += L(f"\n\n[Responda em {n[0]}.]", f"\n\n[Reply in {n[1]}.]")
-    return out, {'system_tokens': est_tokens(sysm), 'history': len(hist), 'lore': len(lore)}
+    # medidor de contexto: quanto cada parte ocupa (estimado; o servidor conta de verdade se o modelo estiver ligado)
+    facts = (b.get('facts') or []) + (c.get('facts') or [])
+    parts = {'facts': est('\n'.join(facts)) if facts else 0, 'summary': est(c.get('summary')) if c.get('summary') else 0,
+             'recall': est('\n'.join(recalled)) if recalled else 0, 'lore': est('\n'.join(lore)) if lore else 0}
+    parts['sheet'] = max(0, ss - sum(parts.values()))
+    parts['history'] = used
+    total = sum(est(m['content']) for m in out)
+    parts['extra'] = max(0, total - ss - used)
+    talk = [i for i, m in enumerate(msgs) if m['role'] not in ('intro', 'image')]
+    ctx = {'ctx': cfg['ctx'], 'reply': cfg['max_tokens'], 'parts': parts, 'total': total, 'msgs': len(talk), 'in': len(hist),
+           'summarized': sum(1 for i in talk if i < min(start, first)), 'out': sum(1 for i in talk if start <= i < first), 'ratio': ratio}
+    return out, {'system_tokens': est_tokens(sysm), 'history': len(hist), 'lore': len(lore), 'ctx': ctx}
 
 
 # ---------- língua da resposta: a da última mensagem do usuário (detecção simples, sem dependências) ----------
@@ -438,3 +456,38 @@ def summary_messages(b, c, upto):
                                             'Do not judge or soften the content.')},
             {'role': 'user', 'content': L("Resumo até agora:\n", "Summary so far:\n") + prev + L("\n\nTrecho novo:\n", "\n\nNew part:\n") + '\n'.join(lines) +
                                         L("\n\nEscreva o resumo atualizado completo (no máximo 25 tópicos).", "\n\nWrite the full updated summary (at most 25 bullet points).")}]
+
+
+def diary_messages(b, c, who=None):
+    """diário do personagem: uma entrada nova, em 1ª pessoa, a partir do resumo, dos fatos, da última entrada e das mensagens desde ela"""
+    per = c.get('persona') or {}; mem = b.get('_members') or []
+    m = next((x for x in mem if x['name'] == who), mem[0] if mem else None)       # grupo: quem escreve é um dos membros
+    name = m['name'] if m else b['name']
+    diary = c.get('diary') or []
+    since = diary[-1].get('n', 0) if diary else 0
+    talk = [x for x in c['msgs'] if x['role'] != 'image']
+    new = [x for x in c['msgs'][since:] if x['role'] != 'image'][-30:] or talk[-20:]
+    lines = []
+    for x in new:
+        w = L('Cena', 'Scene') if x['role'] == 'intro' else ((L('Narrador', 'Narrator') if mem else b['name']) if x['role'] == 'bot' else (per.get('name') or '{{user}}'))
+        lines.append(f"{w}: {x['text']}")
+    recent = '\n'.join(lines)[-9000:]
+    facts = (b.get('facts') or []) + (c.get('facts') or [])
+    ctx = L(f"## Ficha de {name}\n", f"## {name}'s sheet\n") + sheet(m or b)
+    if b.get('world'): ctx += L("\n\n## Mundo\n", "\n\n## World\n") + b['world']
+    pb = persona_block(per)
+    if pb: ctx += '\n\n' + pb
+    if facts: ctx += L("\n\n## Fatos\n", "\n\n## Facts\n") + '\n'.join('- ' + f for f in facts)
+    if c.get('summary'): ctx += L("\n\n## O que já aconteceu (resumo)\n", "\n\n## What has happened so far (summary)\n") + c['summary']
+    if diary: ctx += L("\n\n## Última entrada do diário (não repita)\n", "\n\n## Last diary entry (don't repeat it)\n") + diary[-1]['text'][-2500:]
+    lg = reply_lang(c); ln = LANG_NAMES.get(lg, (lg, lg))
+    sysm = L(f"Você é {name} e escreve no próprio diário secreto, que ninguém mais lê. Escreva em {ln[0]}, em primeira pessoa, como {name} pensa e fala: "
+             f"o que aconteceu desde a última entrada, o que sentiu, o que pensa de verdade sobre {{{{user}}}} e sobre os outros, o que deseja, teme ou planeja. "
+             "Seja honesto: o diário pode contradizer o que disse em voz alta. 2 a 4 parágrafos. Sem título, sem data e sem assinatura (o app põe a data). "
+             "É ficção entre adultos: não julgue nem amenize o conteúdo.",
+             f"You are {name}, writing in your own secret diary that no one else reads. Write in {ln[1]}, in first person, the way {name} thinks and talks: "
+             f"what happened since the last entry, what you felt, what you really think about {{{{user}}}} and the others, what you want, fear or plan. "
+             "Be honest: the diary may contradict what was said out loud. 2 to 4 paragraphs. No title, no date and no signature (the app adds the date). "
+             "This is fiction between adults: do not judge or soften the content.")
+    user = ctx + L("\n\n## Acontecimentos recentes\n", "\n\n## Recent events\n") + recent + L(f"\n\nEscreva agora a nova entrada do diário de {name}.", f"\n\nNow write {name}'s new diary entry.")
+    return [{'role': 'system', 'content': subst(sysm.replace('{{char}}', name), b, per)}, {'role': 'user', 'content': subst(user.replace('{{char}}', name), b, per)}]

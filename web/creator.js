@@ -29,6 +29,55 @@ async function inspireList(field, ctx, options) {
 }
 const hintEl = txt => el('div', 'dim fhint', txt);
 
+/* modelos de personagem: prontos (módulos + campos guia) e os do usuário ("Salvar como modelo" no criador) */
+const catTag = (pt, en) => LANG === 'pt' ? pt : ((I18N_CAT[LANG] || {})[en] || [en])[0];      // tag do catálogo no idioma da interface
+const TPL_BUILTIN = () => [
+  { id: 'romance', icon: '♥', name: t('Romance'), desc: t('Afinidade, segredos e pensamentos: a relação muda com as suas atitudes.'),
+    data: { modules: { affinity: true, secret: true, monologue: true, style: true } },
+    guide: { role: t('Como vocês se conhecem e o que existe (ou não) entre vocês'), personality: t('O que atrai, o que afasta, o que esconde'), interaction: t('Como demonstra ou disfarça o que sente por você'),
+      game: t('Ex.: no começo mantém distância; se abre aos poucos, quando você mostra que é de confiança. Ciúme e orgulho atrapalham.') } },
+  { id: 'rpg', icon: '⚔', name: t('Aventura / RPG'), desc: t('Dados, painel de status e elenco: testes de verdade e uma aventura com riscos.'),
+    data: { modules: { dice: true, status: true, style: true },
+      vars: [{ label: t('Vida'), key: 'hp', default: 10, min: 0, max: 10 }, { label: t('Ouro'), key: 'gold', default: 20 }, { label: t('Dia'), key: 'day', default: 1 }],
+      game: t('Ações arriscadas pedem um teste de d20 (10 ou mais passa). Ferimentos tiram Vida; com 0, {{user}} cai e precisa ser salvo. Ouro compra equipamento, abrigo e informação.') },
+    guide: { role: t('Companheiro de viagem, guia, rival… o que faz na aventura'), world: t('O mundo da aventura: lugares, perigos, facções'), background: t('O que viveu antes; o que busca nesta jornada') } },
+  { id: 'narrator', icon: '✦', name: t('Narrador de mundo'), desc: t('Em vez de um personagem, um narrador que conduz o mundo e dá voz a todos que aparecem.'),
+    data: { modules: { choices: true, status: true, style: true }, identity: t('Narrador'), tags: [catTag('narrador', 'narrator')],
+      role: t('Narra o mundo em volta de {{user}} e dá voz a todos os personagens que aparecem, sem nunca agir por {{user}}.'),
+      game: t('O mundo reage às escolhas de {{user}}: consequências duram, pessoas lembram, portas se fecham. Apresente personagens novos com nome e jeito próprios.') },
+    guide: { name: t('Nome do mundo ou da história'), world: t('Lugar, época, regras do mundo, o que está em jogo'), personality: t('Tom da narração: sombrio, leve, épico, de terror…'), appearance: t('Opcional: como é o lugar onde tudo começa') } },
+  { id: 'group', icon: '⁂', name: t('Grupo'), group: true, desc: t('Vários personagens num cartão: cada um com ficha e imagens; o modelo dá voz a todos.'),
+    data: { modules: { affinity: true, style: true } },
+    guide: { world: t('Onde estão todos e o que os une (ou separa)'), game: t('Ex.: as duas disputam a sua atenção; cada uma reage ao que você faz com a outra.') } },
+  { id: 'choices', icon: '☰', name: t('Jogo de escolhas'), desc: t('Respostas curtas que terminam em opções numeradas; capítulos e afinidade no painel.'),
+    data: { modules: { choices: true, status: true, affinity: true, style: true }, style: { length: 'curto', person: '2ª', format: LANG === 'pt' ? 'ações em *itálico*, falas entre aspas' : 'actions in *italics*, speech in quotes' },
+      tags: [catTag('jogo de escolhas', 'choice game')], vars: [{ label: t('Capítulo'), key: 'chapter', default: 1, min: 1, max: 10 }],
+      game: t('A história é dividida em capítulos. Cada escolha de {{user}} muda o rumo; escolhas ruins têm consequência. Avance o capítulo quando um objetivo for cumprido.') },
+    guide: { intro: t('A situação de partida, em poucas linhas'), role: t('Quem é na história e o que quer de você') } },
+];
+function newFromTemplate() {
+  const bg = el('div', 'modal-bg'), m = el('div', 'modal wide tplpick'); bg.append(m); document.body.append(bg); bg.onclick = e => { if (e.target === bg) bg.remove(); };
+  const go = tp => { bg.remove(); S.tpl = tp; const h = tp && tp.group ? '#/criar-grupo' : '#/criar'; if (location.hash === h) route(); else location.hash = h; };
+  m.append(el('h2', '', t('Criar personagem')));
+  const grid = el('div', 'tplgrid'); m.append(grid);
+  const card = (icon, name, desc, fn, del, into = grid) => { const c = el('button', 'tplc'); c.append(el('span', 'ti', icon), el('b', '', name), el('span', 'dim', desc)); c.onclick = fn;
+    if (del) { const x = el('span', 'tx', '×'); x.title = t('Apagar modelo'); x.onclick = async e => { e.stopPropagation(); if (!(await ask(t('Apagar o modelo "{0}"?', name), t('Apagar'), true))) return; await api('/api/templates/' + del, { method: 'DELETE' }); c.remove(); }; c.append(x); }
+    into.append(c); };
+  card('＋', t('Em branco'), t('Começar do zero'), () => go(null));
+  TPL_BUILTIN().forEach(tp => card(tp.icon, tp.name, tp.desc, () => go(tp)));
+  api('/api/templates').then(list => { if (!list.length) return; const g2 = el('div', 'tplgrid'); m.append(el('div', 'dim tplsub', t('Seus modelos')), g2);
+    list.forEach(x => card(x.group ? '⁂' : '☆', x.name, x.group ? t('Grupo · seu modelo') : t('Seu modelo'), () => go({ name: x.name, group: x.group, data: x.data }), x.id, g2)); }).catch(() => {});
+}
+async function saveAsTemplate(data) {
+  const bg = el('div', 'modal-bg'), m = el('div', 'modal ask'); bg.append(m); document.body.append(bg);
+  const inp = el('input'); inp.placeholder = t('Nome do modelo'); inp.value = data.name ? t('Como {0}', data.name) : '';
+  m.append(el('p', '', t('Salvar como modelo: personagens novos podem começar daqui (sem nome, rosto e imagens).')), inp);
+  const row = el('div', 'row'), no = el('button', 'btn ghost', t('Cancelar')), ok = el('button', 'btn', t('Salvar')); row.append(no, ok); m.append(row);
+  no.onclick = () => bg.remove(); inp.onkeydown = e => { if (e.key === 'Enter') ok.click(); if (e.key === 'Escape') bg.remove(); };
+  ok.onclick = async () => { if (!inp.value.trim()) { inp.focus(); return; } try { await api('/api/templates', { method: 'POST', body: { name: inp.value.trim(), data } }); toast(t('Modelo salvo')); bg.remove(); } catch (e) { toast(e.message); } };
+  inp.focus(); inp.select();
+}
+
 /* campos de texto de uma ficha (personagem ou membro): F[k] = input; ctx() = ficha para a inspiração */
 function textField(F, o, k, lab, opt, ctx) {
   const i = el(opt.area ? 'textarea' : 'input'); i.value = o[k] || ''; if (opt.ph) i.placeholder = opt.ph; if (opt.rows) i.rows = opt.rows; F[k] = i;
@@ -117,7 +166,9 @@ const looksOf = mem => {                                          // prompt de u
 async function creator(id, newGroup) {
   const blank = { modules: {}, style: { length: 'médio', person: '3ª', format: LANG === 'pt' ? 'ações em *itálico*, falas entre aspas' : 'actions in *italics*, speech in quotes' },
     greetings: [''], secrets: [], tags: [], lore: [], facts: [], img_style: 'anime', members: [] };
-  const b = id ? await api('/api/bots/' + id) : Object.assign({}, blank);
+  const tp = !id && S.tpl; S.tpl = null;                          // modelo escolhido em "Criar personagem" (ou o rascunho da outra aba)
+  if (!tp || !tp.draft) S.kindDraft = null;
+  const b = id ? await api('/api/bots/' + id) : Object.assign({}, blank, tp ? JSON.parse(JSON.stringify(tp.data || {})) : {});
   const group = (b.members || []).length > 0 || !!newGroup;
   if (group && !(b.members || []).length) b.members = [{ mid: '', name: '' }, { mid: '', name: '' }];
   const v = $('#view'); v.innerHTML = ''; const w = el('div', 'creator'), side = el('div', 'side'), form = el('form'); w.append(side, form); v.append(w);
@@ -127,7 +178,7 @@ async function creator(id, newGroup) {
 
   // personagem ou grupo (só ao criar)
   if (!id) { const sw = el('div', 'kindsw'), a = el('a', 'btn' + (group ? ' ghost' : ''), t('Personagem')), g = el('a', 'btn' + (group ? '' : ' ghost'), t('Grupo'));
-    a.href = '#/criar'; g.href = '#/criar-grupo'; g.title = t('Vários personagens num cartão só: cada um com a própria ficha e imagens; o modelo narra e dá voz a todos.'); sw.append(a, g); form.append(sw); }
+    a.href = '#/criar'; g.href = '#/criar-grupo'; a.onclick = e => { e.preventDefault(); if (group) switchKind(false); }; g.onclick = e => { e.preventDefault(); if (!group) switchKind(true); }; g.title = t('Vários personagens num cartão só: cada um com a própria ficha e imagens; o modelo narra e dá voz a todos.'); sw.append(a, g); form.append(sw); }
 
   /* contexto para a inspiração: a ficha (ou o grupo inteiro) como está agora */
   let collect;
@@ -272,7 +323,10 @@ async function creator(id, newGroup) {
   const bar = el('div', 'savebar'), save = el('button', 'btn', t('Salvar')), go = el('button', 'btn ghost', t('Salvar e conversar'));
   if (id) { const del = el('button', 'btn red', group ? t('Apagar grupo') : t('Apagar personagem')); del.onclick = async () => { if (await delBot(b)) location.hash = '#/'; }; bar.append(del);
     const ex = el('a', 'btn ghost', t('Exportar JSON')); ex.href = `/api/bots/${id}/card.json`; ex.download = (b.name || 'bot') + '.json'; bar.append(ex);
-    if ((b.image || '').endsWith('.png')) { const ep = el('a', 'btn ghost', t('Exportar PNG')); ep.href = `/api/bots/${id}/card.png`; bar.append(ep); } }
+    if ((b.image || '').endsWith('.png')) { const ep = el('a', 'btn ghost', t('Exportar PNG')); ep.href = `/api/bots/${id}/card.png`; bar.append(ep); }
+    const ec = el('a', 'btn ghost', t('Exportar .charx')); ec.href = `/api/bots/${id}/card.charx`;
+    ec.title = group ? t('Um arquivo com o grupo inteiro: fichas, rostos e expressões de cada membro. Em outros apps aparece como um narrador com as fichas na descrição.') : t('Ficha, rosto e expressões num arquivo só (formato do RisuAI).'); bar.append(ec);
+    if (group) { const ez = el('a', 'btn ghost', t('Exportar .zip')); ez.href = `/api/bots/${id}/cards.zip`; ez.title = t('Um .charx por membro, como personagens separados, mais o .charx do grupo.'); bar.append(ez); } }
   const fill = lbl(el('button', 'btn ghost'), t('✨ Completar o que falta')); fill.type = 'button'; fill.title = t('Escreve os campos vazios, um por vez, usando o que já existe na ficha');
   fill.onclick = async () => {
     const jobs = [];
@@ -286,7 +340,24 @@ async function creator(id, newGroup) {
     if (needGreet) { lbl(fill, t('✨ Escrevendo {0}/{1}…', total, total)); const r = await inspireText('greeting', ctxAll()); if (r) gr.add(r); }
     fill.disabled = false; lbl(fill, t('✨ Completar o que falta'));
   };
-  bar.append(el('span', 'grow'), fill, el('span', 'vsep'), go, save); v.append(bar);
+  const stp = el('button', 'btn ghost', t('Salvar como modelo')); stp.type = 'button'; stp.title = t('Guarda esta ficha (módulos, regras, variáveis, campos) como ponto de partida para personagens novos');
+  stp.onclick = () => saveAsTemplate(collect());
+  bar.append(el('span', 'grow'), stp, fill, el('span', 'vsep'), go, save); v.append(bar);
+  /* trocar Personagem ↔ Grupo sem perder o que já foi escrito: cada aba guarda o seu rascunho; o que é comum
+     (mundo, abertura, regras, módulos, catálogo…) passa para a outra; na 1ª troca, a ficha vira o 1º membro (e vice-versa) */
+  function switchKind(toGroup) {
+    const cur = collect(), D = S.kindDraft = S.kindDraft || {}; D[group ? 'g' : 'c'] = cur;
+    const SHARED = ['world', 'intro', 'greetings', 'game', 'modules', 'style', 'tags', 'category', 'lore', 'vars', 'cast', 'post', 'note', 'system_extra', 'description', 'secrets', 'facts', 'short'];
+    const ONE = [...MEMBER_KEYS.filter(k => k !== 'world' && k !== 'short'), 'gender', 'image', 'assets'];
+    const pick = (o, ks) => Object.fromEntries(ks.filter(k => o[k] !== undefined).map(k => [k, o[k]]));
+    let next = D[toGroup ? 'g' : 'c'];
+    if (next) next = Object.assign({}, next, pick(cur, SHARED));
+    else if (toGroup) next = Object.assign(pick(cur, SHARED), { name: '', members: [Object.assign({ mid: '' }, pick(cur, ONE)), { mid: '', name: '' }] });
+    else { const m0 = (cur.members || [])[0] || {}; next = Object.assign(pick(cur, SHARED), pick(m0, ONE), { members: [] }); if (!m0.name) next.name = ''; }
+    S.tpl = { data: next, draft: true }; location.hash = toGroup ? '#/criar-grupo' : '#/criar';
+  }
+  if (tp && !tp.draft) { for (const k in tp.guide || {}) if (F[k]) F[k].placeholder = tp.guide[k];          // campos guia do modelo
+    form.prepend(el('div', 'tplnote', t('Modelo: {0}', tp.name))); }
 
   collect = () => {
     const o = Object.assign({}, b); for (const k in F) o[k] = F[k].value;

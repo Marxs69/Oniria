@@ -15,8 +15,9 @@
 - **Groups.** A group is one card with several characters inside, each with their own sheet, image and expressions; game rules, modules and catalog belong to the group. Create one in *Create character → Group*, or right-click characters in the list, click the others and confirm at the bottom right. The model narrates and voices everyone in a single reply; *Make speak* buttons pick who acts first. Any member can be copied out of the group as a standalone character, with the facts they keep.
 - **Organized library.** Folders with a name, color and tags (new characters with one of the tags go in by themselves; a character can be in several folders), favorites with their own folder, drag cards onto folders or onto each other to make a group or folder, folders shown as cards or as a list. Click tags to show only matching characters (several at once), right-click to hide them. Cards and expressions accept GIFs.
 - **Game mechanics.** Expression images (the character shows the right face for each reply; generate a basic set in one click), a status panel with game variables the character updates (day, health, money…), clickable choices, real dice rolls (`/d20`, `/2d6+3` or the 🎲 button), per-character affinity for side characters, and a choice of opening scene.
+- **Chat tools (1.5).** Profiles with their own library, a trash bin, a character diary, a per-chat note, a context meter (what fills the model's memory), branching, search across chats, "write for me", character templates, group export as `.charx`, and an Oniria menu on messages (right-click or long-press) with copy, edit, continue, regenerate, scene image up to that message, branch and delete.
 - **Compatible.** Imports and exports *Character Card V2* files (`.png`/`.json`) from chub.ai, SillyTavern and similar apps.
-- **Images (optional).** With ComfyUI: portraits (face, half or full body; anime, realistic and other styles; any installed image model) and **scene images** that draw the current moment of the chat with the characters in it, and you too, using your appearance. NSFW images are off until you switch them on in the *Images* menu. You can also upload any image.
+- **Images (optional).** With ComfyUI: portraits (face, half or full body; anime, realistic and other styles; any installed image model) and **scene images** that draw any moment of the chat (up to the message you pick) with the characters in it, and you too, using your appearance. NSFW images are off until you switch them on in the *Images* menu. You can also upload any image.
 - **Many languages.** The interface comes in English (default), Portuguese, Spanish, French, German, Russian, Japanese, Korean and Chinese (language menu at the top). Characters reply in the language you write in: tested with Gemory 26B in English, Portuguese, Spanish, French, German, Italian, Russian, Japanese, Korean and Chinese, all with natural roleplay. Smaller models do best in English, Portuguese and Spanish.
 
 ## Install and open
@@ -75,13 +76,11 @@ Then click **Start**. The next times, `python iniciar.py` opens straight into th
 
 **O que é:** um app para conversar com personagens de IA no seu próprio computador: privado, sem censura e com memória longa.
 
-**Disponível em:** inglês, português, espanhol, francês, alemão, russo, japonês, coreano e chinês.
+**Como usar:** instale o [Python 3.9+](https://www.python.org/downloads/), baixe o projeto e rode `python iniciar.py`. Na primeira vez, o app baixa o motor e um modelo adequado à sua placa de vídeo. O idioma se escolhe no menu do topo.
 
-**Como usar:** instale o [Python 3.9+](https://www.python.org/downloads/), baixe o projeto e rode `python iniciar.py`. Na primeira vez, o app baixa o motor e um modelo do tamanho da sua placa de vídeo; depois é só escolher um personagem e conversar. O idioma da interface fica no menu do topo (o padrão é inglês).
+**Atualizações:** o Oniria se atualiza sozinho: quando sai uma versão nova aparece o botão **✨ Versão x.y** no topo e um clique a instala sem mexer nos seus personagens, conversas e modelos.
 
-**Atualizações:** o Oniria se atualiza sozinho. Quando sai uma versão nova, aparece o botão **✨ Versão x.y** no topo; um clique atualiza sem mexer nos seus personagens, conversas e modelos.
-
-**Destaques:** grupos (um cartão com vários personagens, cada um com ficha e imagens próprias; crie em *Criar personagem → Grupo* ou com o botão direito nos cards; já vêm dois prontos: *Vex e Marie*, amiga de infância e pretendente possessiva disputando você, e *Elowen e Sora*, a elfa do seu jogo favorito que veio para o mundo real e a vizinha apaixonada), imagens da cena atual, retratos em vários estilos, chave NSFW (a palavra *imagens* fica vermelha quando ligada), fichas de cada modelo, ✨ que escreve qualquer campo e sugere variáveis, elenco, mundo, segredos, fatos, categoria e tags, tags de personalidade e arquétipo que mudam o jeito de conversar, pastas com cor e tags (um personagem pode estar em várias), favoritos, arrastar cards para pastas, filtro de tags (clique mostra, botão direito esconde), cards e expressões em GIF, expressões, painel de status, escolhas, dados, afinidade, cartões do chub.ai e do SillyTavern e memória longa multilíngue.
+**Destaques:** grupos (um cartão com vários personagens, cada um com sua ficha e imagens), pastas com cor e tags, favoritos, filtro de tags, cards em GIF, imagens da cena atual, retratos, chave NSFW, ✨ que escreve qualquer campo, tags de personalidade que mudam o jeito de falar do personagem, expressões, painel de status, escolhas, dados, afinidade e cartões do chub.ai e do SillyTavern. Na 1.5: perfis com biblioteca própria, lixeira, diário do personagem, nota da conversa, medidor de contexto, ramificar, buscar nas conversas, "escrever por mim", modelos de personagem, exportar grupo como .charx e menu próprio nas mensagens (botão direito ou toque longo).
 
 ## Resumen en español
 
@@ -91,7 +90,7 @@ Then click **Start**. The next times, `python iniciar.py` opens straight into th
 
 **Actualizaciones:** Oniria se actualiza sola: cuando hay una versión nueva aparece el botón **✨ Version x.y** arriba y un clic la instala sin tocar tus personajes, chats ni modelos.
 
-**Destacado:** grupos (una tarjeta con varios personajes, cada uno con su ficha e imágenes), carpetas con color y etiquetas, favoritos, filtro de etiquetas, tarjetas en GIF, imágenes de la escena actual, retratos, interruptor NSFW, ✨ que escribe cualquier campo, etiquetas de personalidad que cambian cómo habla el personaje, expresiones, panel de estado, opciones, dados, afinidad y tarjetas de chub.ai y SillyTavern.
+**Destacado:** grupos (una tarjeta con varios personajes, cada uno con su ficha e imágenes), carpetas con color y etiquetas, favoritos, filtro de etiquetas, tarjetas en GIF, imágenes de la escena actual, retratos, interruptor NSFW, ✨ que escribe cualquier campo, etiquetas de personalidad que cambian cómo habla el personaje, expresiones, panel de estado, opciones, dados, afinidad y tarjetas de chub.ai y SillyTavern. En la 1.5: perfiles con biblioteca propia, papelera, diario del personaje, nota del chat, medidor de contexto, ramificar, buscar en los chats, "escribir por mí", plantillas de personaje, exportar grupos como .charx y menú propio en los mensajes (clic derecho o toque largo).
 
 ## Résumé en français
 
@@ -101,7 +100,7 @@ Then click **Start**. The next times, `python iniciar.py` opens straight into th
 
 **Mises à jour :** Oniria se met à jour toute seule : quand une nouvelle version sort, le bouton **✨ Version x.y** apparaît en haut et un clic l'installe sans toucher à vos personnages, discussions et modèles.
 
-**Points forts :** groupes (une carte avec plusieurs personnages, chacun avec sa fiche et ses images), dossiers avec couleur et tags, favoris, filtre de tags, cartes en GIF, images de la scène en cours, portraits, interrupteur NSFW, ✨ qui écrit n'importe quel champ, tags de personnalité qui changent la façon de parler, expressions, panneau d'état, choix, dés, affinité et cartes chub.ai et SillyTavern.
+**Points forts :** groupes (une carte avec plusieurs personnages, chacun avec sa fiche et ses images), dossiers avec couleur et tags, favoris, filtre de tags, cartes en GIF, images de la scène en cours, portraits, interrupteur NSFW, ✨ qui écrit n'importe quel champ, tags de personnalité qui changent la façon de parler, expressions, panneau d'état, choix, dés, affinité et cartes chub.ai et SillyTavern. Dans la 1.5 : profils avec leur propre bibliothèque, corbeille, journal du personnage, note de conversation, jauge de contexte, branches, recherche dans les conversations, « écrire pour moi », modèles de personnage, export des groupes en .charx et menu propre sur les messages (clic droit ou appui long).
 
 ## Kurzfassung auf Deutsch
 
@@ -111,7 +110,7 @@ Then click **Start**. The next times, `python iniciar.py` opens straight into th
 
 **Updates:** Oniria aktualisiert sich selbst: Bei einer neuen Version erscheint oben der Button **✨ Version x.y**, ein Klick installiert sie, ohne deine Charaktere, Chats und Modelle anzufassen.
 
-**Highlights:** Gruppen (eine Karte mit mehreren Charakteren, jeder mit eigenem Profil und Bildern), Ordner mit Farbe und Tags, Favoriten, Tag-Filter, Karten als GIF, Bilder der aktuellen Szene, Porträts, NSFW-Schalter, ✨ schreibt jedes Feld, Persönlichkeits-Tags, die die Sprechweise ändern, Ausdrücke, Statusanzeige, Auswahlmöglichkeiten, Würfel, Zuneigung und Karten von chub.ai und SillyTavern.
+**Highlights:** Gruppen (eine Karte mit mehreren Charakteren, jeder mit eigenem Profil und Bildern), Ordner mit Farbe und Tags, Favoriten, Tag-Filter, Karten als GIF, Bilder der aktuellen Szene, Porträts, NSFW-Schalter, ✨ schreibt jedes Feld, Persönlichkeits-Tags, die die Sprechweise ändern, Ausdrücke, Statusanzeige, Auswahlmöglichkeiten, Würfel, Zuneigung und Karten von chub.ai und SillyTavern. Neu in 1.5: Profile mit eigener Bibliothek, Papierkorb, Tagebuch des Charakters, Chat-Notiz, Kontextanzeige, Verzweigen, Suche in Chats, „Für mich schreiben", Charaktervorlagen, Gruppen als .charx exportieren und eigenes Menü an Nachrichten (Rechtsklick oder langes Tippen).
 
 ## Кратко на русском
 
@@ -121,7 +120,7 @@ Then click **Start**. The next times, `python iniciar.py` opens straight into th
 
 **Обновления:** Oniria обновляется сама: когда выходит новая версия, сверху появляется кнопка **✨ Version x.y**, и один клик устанавливает её, не трогая ваших персонажей, чаты и модели.
 
-**Возможности:** группы (одна карточка с несколькими персонажами, у каждого своя анкета и изображения), папки с цветом и тегами, избранное, фильтр по тегам, карточки в GIF, картинки текущей сцены, портреты, переключатель NSFW, ✨ заполняет любое поле, теги характера меняют манеру речи, эмоции, панель статуса, варианты ответа, кубики, симпатия и карточки chub.ai и SillyTavern.
+**Возможности:** группы (одна карточка с несколькими персонажами, у каждого своя анкета и изображения), папки с цветом и тегами, избранное, фильтр по тегам, карточки в GIF, картинки текущей сцены, портреты, переключатель NSFW, ✨ заполняет любое поле, теги характера меняют манеру речи, эмоции, панель статуса, варианты ответа, кубики, симпатия и карточки chub.ai и SillyTavern. В 1.5: профили со своей библиотекой, корзина, дневник персонажа, заметка чата, индикатор контекста, ветвление, поиск по чатам, «написать за меня», шаблоны персонажей, экспорт групп в .charx и своё меню у сообщений (правый клик или долгое нажатие).
 
 ## 日本語の概要
 
@@ -131,7 +130,7 @@ Then click **Start**. The next times, `python iniciar.py` opens straight into th
 
 **アップデート:** Oniria は自動で更新できます。新しいバージョンが出ると上部に **✨ Version x.y** ボタンが表示され、クリックひとつで更新されます（キャラクター、チャット、モデルはそのまま）。
 
-**主な機能:** グループ（1枚のカードに複数のキャラクター、それぞれ専用のシートと画像）、色とタグつきのフォルダ、お気に入り、タグ絞り込み、GIF カード、現在のシーンの画像、ポートレート、NSFW スイッチ、どの欄も書ける ✨、話し方を変える性格タグ、表情、ステータス、選択肢、ダイス、好感度、chub.ai と SillyTavern のカード対応。
+**主な機能:** グループ（1枚のカードに複数のキャラクター、それぞれ専用のシートと画像）、色とタグつきのフォルダ、お気に入り、タグ絞り込み、GIF カード、現在のシーンの画像、ポートレート、NSFW スイッチ、どの欄も書ける ✨、話し方を変える性格タグ、表情、ステータス、選択肢、ダイス、好感度、chub.ai と SillyTavern のカード対応。 1.5 の新機能：専用ライブラリつきプロフィール、ゴミ箱、キャラクターの日記、チャットメモ、コンテキストメーター、分岐、チャット検索、「代わりに書く」、キャラクターテンプレート、グループの .charx 書き出し、メッセージ専用メニュー（右クリックまたは長押し）。
 
 ## 한국어 요약
 
@@ -141,7 +140,7 @@ Then click **Start**. The next times, `python iniciar.py` opens straight into th
 
 **업데이트:** Oniria는 스스로 업데이트합니다. 새 버전이 나오면 상단에 **✨ Version x.y** 버튼이 나타나고, 클릭 한 번으로 캐릭터·채팅·모델은 그대로 둔 채 업데이트됩니다.
 
-**주요 기능:** 그룹(카드 하나에 여러 캐릭터, 각자 시트와 이미지 보유), 색과 태그가 있는 폴더, 즐겨찾기, 태그 필터, GIF 카드, 현재 장면 이미지, 초상화, NSFW 스위치, 어떤 칸이든 써 주는 ✨, 말투를 바꾸는 성격 태그, 표정, 상태 패널, 선택지, 주사위, 호감도, chub.ai·SillyTavern 카드 지원.
+**주요 기능:** 그룹(카드 하나에 여러 캐릭터, 각자 시트와 이미지 보유), 색과 태그가 있는 폴더, 즐겨찾기, 태그 필터, GIF 카드, 현재 장면 이미지, 초상화, NSFW 스위치, 어떤 칸이든 써 주는 ✨, 말투를 바꾸는 성격 태그, 표정, 상태 패널, 선택지, 주사위, 호감도, chub.ai·SillyTavern 카드 지원. 1.5 신기능: 전용 라이브러리가 있는 프로필, 휴지통, 캐릭터 일기, 대화 메모, 컨텍스트 미터, 분기, 대화 검색, "대신 써 주기", 캐릭터 템플릿, 그룹 .charx 내보내기, 메시지 전용 메뉴(우클릭 또는 길게 누르기).
 
 ## 中文简介
 
@@ -151,7 +150,7 @@ Then click **Start**. The next times, `python iniciar.py` opens straight into th
 
 **更新：** Oniria 可以自动更新。有新版本时，顶部会出现 **✨ Version x.y** 按钮，点一下即可更新，不会改动你的角色、聊天和模型。
 
-**亮点：** 群组（一张卡片包含多个角色，每个角色都有自己的资料和图片）、带颜色和标签的文件夹、收藏、标签筛选、GIF 卡片、当前场景图片、肖像、NSFW 开关、可填写任何字段的 ✨、改变说话方式的性格标签、表情、状态面板、选项、骰子、好感度，以及 chub.ai 和 SillyTavern 角色卡支持。
+**亮点：** 群组（一张卡片包含多个角色，每个角色都有自己的资料和图片）、带颜色和标签的文件夹、收藏、标签筛选、GIF 卡片、当前场景图片、肖像、NSFW 开关、可填写任何字段的 ✨、改变说话方式的性格标签、表情、状态面板、选项、骰子、好感度，以及 chub.ai 和 SillyTavern 角色卡支持。 1.5 新增：带独立角色库的个人资料、回收站、角色日记、对话备注、上下文计量、分支、搜索对话、“替我写”、角色模板、将群组导出为 .charx，以及消息专用菜单（右键或长按）。
 
 ## License
 MIT. Models have their own licenses; check each model's page.

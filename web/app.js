@@ -6,6 +6,12 @@ const api = async (path, opt = {}) => {
   const r = await fetch(path, Object.assign({ headers: { 'Content-Type': 'application/json' } }, opt, opt.body && typeof opt.body !== 'string' && !(opt.body instanceof Blob) && !(opt.body instanceof ArrayBuffer) ? { body: JSON.stringify(opt.body) } : {}));
   const j = await r.json().catch(() => ({})); if (!r.ok) throw new Error(j.error || r.statusText); return j;
 };
+/* data relativa no idioma da interface ("há 2 dias", "2 days ago") */
+function ago(d) {
+  const s = (d - Date.now()) / 1000, rt = new Intl.RelativeTimeFormat(LOCALES[LANG], { numeric: 'auto' });
+  for (const [u, n] of [['year', 31536000], ['month', 2592000], ['week', 604800], ['day', 86400], ['hour', 3600], ['minute', 60]]) if (Math.abs(s) >= n) return rt.format(Math.round(s / n), u);
+  return rt.format(0, 'minute');
+}
 /* confirmação no estilo do app: ask('Texto?', 'Botão') → Promise<bool> */
 function ask(msg, okTxt, danger) {
   return new Promise(res => {
@@ -19,7 +25,17 @@ function ask(msg, okTxt, danger) {
   });
 }
 let toastT = 0;
-const toast = (m, ms = 3000) => { const t = $('#toast'); t.textContent = m; t.hidden = false; clearTimeout(toastT); toastT = setTimeout(() => t.hidden = true, ms); };
+/* aviso: sempre por cima de tudo e perto de onde a pessoa está olhando (logo abaixo da janela aberta, ou perto do último clique) */
+let lastTap = null; document.addEventListener('pointerdown', e => { lastTap = { x: e.clientX, y: e.clientY, at: Date.now() }; }, true);
+const toast = (m, ms = 3000) => { const t = $('#toast'); t.textContent = m; t.hidden = false; clearTimeout(toastT);
+  ms = Math.max(ms, 2200 + String(m).length * 45);                                   // texto longo fica mais tempo
+  const md = [...document.querySelectorAll('.modal-bg .modal')].pop(), W = innerWidth, H = innerHeight, r = t.getBoundingClientRect();
+  let x = W / 2, y = H - r.height - 90;
+  if (md) { const b = md.getBoundingClientRect(); x = b.left + b.width / 2; y = b.bottom + 12 + r.height < H ? b.bottom + 12 : b.top - r.height - 12; }
+  else if (lastTap && Date.now() - lastTap.at < 5000) { x = lastTap.x; y = lastTap.y - r.height - 18; if (y < 64) y = lastTap.y + 22; }
+  x = Math.max(r.width / 2 + 10, Math.min(W - r.width / 2 - 10, x)); y = Math.max(10, Math.min(H - r.height - 10, y));
+  t.style.left = x + 'px'; t.style.top = y + 'px'; t.classList.remove('pop'); void t.offsetWidth; t.classList.add('pop');
+  toastT = setTimeout(() => t.hidden = true, ms); };
 const imgUrl = n => n ? '/img/' + encodeURIComponent(n) : '';
 /* rótulo de botão: '+ …' vira a estrela do Oniria e '✨ …' (gerar automático) vira o ícone do app antes do texto */
 const ICON = () => { const i = el('span', 'ico'); i.innerHTML = STAR_SVG; return i; };   // estrela roxa do app, sem fundo
@@ -169,19 +185,39 @@ setInterval(status, 10000);
 
 /* ---------- rotas ---------- */
 async function route() {
-  const h = location.hash.slice(1) || '/', [, a, b] = h.split('/');
+  const h = location.hash.slice(1) || '/', [, a, b, c] = h.split('/');
   try {
     document.body.classList.toggle('home', !['criar', 'criar-grupo', 'bot', 'chat'].includes(a));   // a barra de busca/criar só aparece na tela de cards
     $('#view').oncontextmenu = null;                                                                   // o menu do "ar" é só da tela de cards
     if (a === 'criar') return creator(b || null);
     if (a === 'criar-grupo') return creator(null, true);
     if (a === 'bot') return room(b, null);
-    if (a === 'chat') return room(null, b);
+    if (a === 'chat') return room(null, b, c != null ? +c : null);
     return explore();
   } catch (e) { toast(e.message); }
 }
 window.addEventListener('hashchange', route);
-$('#b-new').onclick = () => location.hash = '#/criar';
+/* voltar ao topo: botão redondo e discreto na lista de personagens (e pastas) e no criador; tamanho ~10% da altura de um card */
+{ const up = el('button', 'totop'); up.title = t('Voltar ao topo'); up.innerHTML = '<svg viewBox="0 0 24 24" width="55%" height="55%" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5 12l7-7 7 7"/></svg>';
+  document.body.append(up); const v = $('#view');
+  up.onclick = () => v.scrollTo({ top: 0, behavior: 'smooth' });
+  let sized = false;                                                // o tamanho (lê a altura de um card) só é medido quando o botão aparece
+  const upd = () => { const on = (document.body.classList.contains('home') || !!v.querySelector('.creator')) && v.scrollTop > 300;
+    if (on && !sized) { const c = v.querySelector('.card'); if (c) up.style.setProperty('--s', Math.max(34, Math.min(56, c.offsetHeight * 0.1)) + 'px'); sized = true; }
+    up.classList.toggle('on', on); };
+  v.addEventListener('scroll', upd, { passive: true }); window.addEventListener('hashchange', () => { sized = false; setTimeout(upd, 50); }); window.addEventListener('resize', () => { sized = false; }); }
+/* atalhos da conversa: ↑ (caixa vazia) edita a última mensagem sua, Ctrl+R refaz a resposta, Esc para a geração */
+document.addEventListener('keydown', e => {
+  const box = $('#msgs'); if (!box || !S.chat || document.querySelector('.modal-bg')) return;
+  if (e.key === 'Escape' && S.busy) { e.preventDefault(); S.busy.abort(); return; }
+  if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'r') {
+    e.preventDefault(); if (!S.busy && (S.chat.msgs.at(-1) || {}).role === 'bot') act('regen', {}); return; }
+  if (e.key === 'ArrowUp' && e.target.id === 'input' && !e.target.value && !S.busy) {
+    const ms = S.chat.msgs; let i = ms.map(m => m.role).lastIndexOf('user'); if (i < 0) i = ms.length - 1;
+    const tx = box.children[i] && box.children[i].querySelector('.txt'); if (!tx) return;
+    e.preventDefault(); editMsg(i, tx); }
+});
+$('#b-new').onclick = () => newFromTemplate();
 $('#b-off').onclick = async () => { if (!(await ask(t('Desligar o Oniria e liberar a placa?'), t('Desligar'), true))) return;
   try { await api('/api/shutdown', { method: 'POST' }); } catch {}
   if (document.body.classList.contains('app')) { location.href = 'oniria://fechar'; return; }   // janela própria: o app fecha junto
@@ -206,12 +242,21 @@ function importHelp() {
   const row = el('div', 'row'), ok = el('button', 'btn', t('Escolher arquivo')), no = el('button', 'btn ghost', t('Fechar'));
   ok.onclick = () => { bg.remove(); $('#f-import').click(); }; no.onclick = () => bg.remove(); row.append(no, ok); m.append(row);
 }
-async function delBot(b) { if (!(await ask(t('Apagar "{0}" e todas as conversas?', b.name), t('Apagar'), true))) return false; await api('/api/bots/' + b.id, { method: 'DELETE' }); toast('Apagado'); return true; }
+async function delBot(b) {
+  const shared = (b.profiles || []).length > 1;
+  if (!(await ask(shared ? t('Tirar "{0}" deste perfil? Os outros perfis continuam com ele; as conversas deste perfil vão para a lixeira.', b.name) : t('Mandar "{0}" e as conversas para a lixeira?', b.name), t('Apagar'), true))) return false;
+  await api('/api/bots/' + b.id, { method: 'DELETE' }); toast(t('Na lixeira (botão direito para restaurar)')); return true;
+}
 $('#f-import').onchange = async e => {
   const f = e.target.files[0]; if (!f) return; e.target.value = '';
   try {
-    const r = await fetch('/api/import', { method: 'POST', headers: { 'X-Filename': encodeURIComponent(f.name) }, body: await f.arrayBuffer() }).then(r => r.json());
+    let r = await fetch('/api/import', { method: 'POST', headers: { 'X-Filename': encodeURIComponent(f.name) }, body: await f.arrayBuffer() }).then(r => r.json());
     if (r.error) throw new Error(r.error);
+    if (r.dup) {                                                    // já existe um personagem com esse nome
+      const keep = await ask(t('Já existe "{0}" na biblioteca. Importar mesmo assim (fica com os dois)?', r.dup.name), t('Importar mesmo assim'));
+      r = await api('/api/import/confirm', { method: 'POST', body: { key: r.key, keep } });
+      if (!keep) return toast(t('Importação cancelada'));
+    }
     if (r.key) return chatsModal(r);                               // histórico de conversas: escolher o personagem
     toast(t('Importado: ') + r.name); location.hash = '#/criar/' + r.id;
     const w = r.warnings || [], idle = (w.find(x => x.startsWith('lore:')) || '').slice(5);
@@ -231,8 +276,9 @@ async function chatsModal(r) {
 
 /* ---------- explorar ---------- */
 async function explore() {
-  const [bots, fols] = await Promise.all([api('/api/bots?lang=' + LANG), api('/api/folders').catch(() => [])]); S.bots = bots; S.folders = fols;
-  if (S.folder && S.folder !== 'fav' && !S.folders.some(f => f.id === S.folder)) S.folder = '';
+  const [bots, fols, tr] = await Promise.all([api('/api/bots?lang=' + LANG), api('/api/folders').catch(() => []), api('/api/trash').catch(() => [])]); S.bots = bots; S.folders = fols; S.trash = tr;
+  if (S.folder && S.folder !== 'fav' && S.folder !== 'trash' && !S.folders.some(f => f.id === S.folder)) S.folder = '';
+  if (S.folder === 'trash' && !S.trash.length) S.folder = '';
   const v = $('#view'); v.innerHTML = ''; const w = el('div', 'explore'); v.append(w);
   const cats = el('div', 'chips'), tags = el('div', 'chips'), fb = el('div', 'folders'), grid = el('div', 'grid'); fb.id = 'folders'; grid.id = 'grid';
   w.append(cats, el('div', 'sep'), tags, el('div', 'sep'), fb, grid);   // categorias | tags | pastas | personagens
@@ -254,7 +300,7 @@ async function explore() {
     tags.append(c); });
   // botão direito no "ar" da área de cards: criar personagem, grupo ou pasta
   v.oncontextmenu = e => { if (e.target.closest('.card, .folder, .ftitle, .chip, input, textarea')) return; e.preventDefault();
-    popMenu(e, '', [[t('Criar personagem'), () => location.hash = '#/criar'], [t('Criar grupo'), () => location.hash = '#/criar-grupo'], [t('Criar pasta'), () => folderModal()]]); };
+    popMenu(e, '', [[t('Criar personagem'), () => newFromTemplate()], [t('Criar grupo'), () => location.hash = '#/criar-grupo'], [t('Criar pasta'), () => folderModal()]]); };
   drawFolders(); drawGrid();
 }
 const filtering = () => !!(S.q || S.cat || S.tags.length);
@@ -267,6 +313,12 @@ const FAV_COLOR = '#f5c542';
 /* pastas: Favoritos (sempre) + as do usuário; dentro de uma, um botão de voltar que também recebe cards (tira da pasta) */
 function drawFolders() {
   const box = $('#folders'); if (!box) return; box.innerHTML = '';
+  if (S.folder === 'trash') {
+    const back = el('button', 'folder back', '← ' + t('Todos')); back.type = 'button'; back.onclick = () => { S.folder = ''; explore(); };
+    const ti = el('div', 'ftitle'); ti.style.setProperty('--fc', TRASH_COLOR); ti.append(el('span', 'fdot'), el('b', '', t('Lixeira')));
+    const em = el('button', 'btn ghost sm', t('Esvaziar lixeira')); em.onclick = emptyTrash;
+    box.append(back, ti, el('span', 'dim tnote', t('Esvazia sozinha quando o Oniria abre de novo.')), em); return;
+  }
   if (S.folder) {
     const f = S.folder === 'fav' ? { name: t('Favoritos'), color: FAV_COLOR } : S.folders.find(x => x.id === S.folder) || {};
     const back = el('button', 'folder back', '← ' + t('Todos')); back.type = 'button'; back.onclick = () => { S.folder = ''; explore(); };
@@ -275,40 +327,82 @@ function drawFolders() {
     if (S.folder !== 'fav') {
       const mb = el('button', 'fburger', '☰'); mb.type = 'button'; mb.title = t('Opções da pasta'); mb.onclick = e => { e.stopPropagation(); folderMenu(e, f, true); }; ti.append(mb);
       ti.oncontextmenu = e => { e.preventDefault(); e.stopPropagation(); folderMenu(e, f, true); }; }
-    box.append(back, ti); return;
+    box.append(back, ti, ...trashMini(), sortSel()); return;
   }
-  if (filtering()) return;                                       // busca e filtros mostram tudo, sem pastas
+  if (filtering()) return box.append(...trashMini(), sortSel());                 // busca e filtros mostram tudo, sem pastas
   const tg = el('div', 'fview'), bc = el('button', 'fvb' + (folderView() === 'card' ? ' on' : ''), '▦'), bl = el('button', 'fvb' + (folderView() === 'list' ? ' on' : ''), '☰');
   bc.title = t('Pastas como cards'); bl.title = t('Pastas em lista');
-  bc.onclick = () => setFolderView('card'); bl.onclick = () => setFolderView('list'); tg.append(el('span', 'dim', t('Pastas')), bc, bl);
+  bc.onclick = () => setFolderView('card'); bl.onclick = () => setFolderView('list'); tg.append(el('span', 'dim', t('Pastas')), bc, bl, ...trashMini(), sortSel());
   box.append(tg);
   if (folderView() === 'list') folderTiles().forEach(f => box.append(folderNode(f, false)));
+}
+/* ordem dos cards (favoritos sempre primeiro); a escolha fica guardada neste navegador */
+const SORTS = { recent: (a, b) => (b.updated || 0) - (a.updated || 0), name: (a, b) => a.name.localeCompare(b.name, LOCALES[LANG], { sensitivity: 'base' }),
+  chat: (a, b) => ((b.stats || {}).last || 0) - ((a.stats || {}).last || 0) || SORTS.recent(a, b), created: (a, b) => (b.created || 0) - (a.created || 0) };
+const sortBy = () => { try { const v = localStorage.getItem('oniria-sort'); return SORTS[v] ? v : 'recent'; } catch { return 'recent'; } };
+function sortSel() {
+  const s = el('select', 'sortsel'); s.title = t('Ordenar');
+  [['recent', t('Editados recentemente')], ['name', t('Nome')], ['chat', t('Última conversa')], ['created', t('Criados recentemente')]].forEach(([v, l]) => s.append(Object.assign(el('option', '', l), { value: v })));
+  s.value = sortBy(); s.onchange = () => { try { localStorage.setItem('oniria-sort', s.value); } catch {} drawGrid(); }; return s;
 }
 /* pastas como cards (padrão) ou em lista; a escolha fica guardada neste navegador */
 const folderView = () => { try { return localStorage.getItem('oniria-fview') || 'card'; } catch { return 'card'; } };
 function setFolderView(v) { try { localStorage.setItem('oniria-fview', v); } catch {} drawFolders(); drawGrid(); }
 const folderTiles = () => [{ id: 'fav', name: t('Favoritos'), color: FAV_COLOR, list: S.bots.filter(b => b.fav) },
   ...S.folders.map(f => Object.assign({}, f, { list: S.bots.filter(b => inFolder(b, f.id)) }))];
+/* lixeira: sempre em lista, pequena, logo à esquerda do seletor de ordem (só quando tem itens) */
+const trashMini = () => { if (!(S.trash || []).length) return []; const n = folderNode({ id: 'trash', name: t('Lixeira'), color: TRASH_COLOR, list: S.trash }, false); n.classList.add('tmini'); return [n]; };
+const TRASH_COLOR = '#8a8195';
 const inFolder = (b, id) => (b.folders || []).includes(id);       // um card pode estar em várias pastas
 const FOLDER_SVG = '<svg viewBox="0 0 64 52"><path d="M4 8a5 5 0 0 1 5-5h15l6 6h25a5 5 0 0 1 5 5v31a5 5 0 0 1-5 5H9a5 5 0 0 1-5-5z"/></svg>';
 function folderNode(f, asCard) {
-  const fav = f.id === 'fav', d = el('div', (asCard ? 'card fcard' : 'folder') + (fav ? ' favf' : '')); d.style.setProperty('--fc', f.color);
+  const fav = f.id === 'fav', bin = f.id === 'trash', d = el('div', (asCard ? 'card fcard' : 'folder') + (fav || bin ? ' favf' : '') + (f.list.length ? ' hasf' : '')); d.style.setProperty('--fc', f.color);
+  const count = bin ? (f.list.length === 1 ? t('1 item') : t('{0} itens', f.list.length)) : (f.list.length === 1 ? t('1 personagem') : t('{0} personagens', f.list.length));
   const eff = f.tags || [];
   d.title = eff.length ? t('Tags: {0}', eff.map(tagLabel).join(', ')) : '';
-  const fs = el('div', 'ffaces'); f.list.slice(0, 4).forEach(b => { const x = el('span'); face(x, b); fs.append(x); });
+  const fs = el('div', 'ffaces'), nf = Math.min(f.list.length, 4);   // 4 rostos à vista; no card, até 12 para passar ao passar o mouse
+  f.list.slice(0, asCard ? 12 : 4).forEach((b, i) => { const x = el('span', i < 4 ? '' : 'x'); face(x, b); x.style.setProperty('--i', Math.min(i, nf - 1)); x.style.setProperty('--n', nf); fs.append(x); });
   if (asCard) {
-    const pic = el('div', 'pic'), ic = el('span', 'fbig'); ic.innerHTML = fav ? '★' : FOLDER_SVG; pic.append(ic, fs);
-    const body = el('div', 'body'); body.append(el('h3', '', f.name), el('p', '', (f.list.length === 1 ? t('1 personagem') : t('{0} personagens', f.list.length))));
+    const pic = el('div', 'pic'), ic = el('span', 'fbig'); ic.innerHTML = fav ? STAR_SVG : bin ? '🗑' : FOLDER_SVG; pic.append(ic, fs);
+    const body = el('div', 'body'); body.append(el('h3', '', f.name), el('p', '', count));
     const tg = el('div', 'tags'); eff.slice(0, 4).forEach(x => tg.append(el('span', 'tag', tagLabel(x)))); body.append(tg);
     d.append(pic, body);
   } else {
-    const ic = el('span', 'fic', fav ? '★' : ''), tx = el('div', 'ftx'); tx.append(el('b', '', f.name), el('span', 'dim', (f.list.length === 1 ? t('1 personagem') : t('{0} personagens', f.list.length))));
+    const ic = el('span', 'fic' + (fav ? ' fsv' : ''), bin ? '🗑' : ''), tx = el('div', 'ftx'); tx.append(el('b', '', f.name), el('span', 'dim', count));
+    if (fav) ic.innerHTML = STAR_SVG;
     d.append(ic, tx, fs);
   }
+  if (asCard && f.list.length) {                                  // passar o mouse: os rostos sobem até a pasta, viram um card e passam um a um
+    let k = 0, tm = 0; const sp = [...fs.children], show = () => sp.forEach((x, i) => x.classList.toggle('cur', i === k));
+    d.onmouseenter = () => { k = 0; show(); clearInterval(tm); if (sp.length > 1) tm = setInterval(() => { k = (k + 1) % sp.length; show(); }, 2800); };
+    d.onmouseleave = () => { clearInterval(tm); sp.forEach(x => x.classList.remove('cur')); };
+  }
   d.onclick = () => { S.folder = f.id; explore(); };
-  d.oncontextmenu = e => { e.preventDefault(); e.stopPropagation(); if (!fav) folderMenu(e, f); };
-  dropTarget(d, id => fav ? setMeta(id, { fav: true }, f.name) : setMeta(id, { add: f.id }, f.name));
+  d.oncontextmenu = e => { e.preventDefault(); e.stopPropagation(); if (bin) popMenu(e, f.name, [[t('Abrir'), () => { S.folder = 'trash'; explore(); }], [t('Esvaziar lixeira'), emptyTrash, 'danger']]); else if (!fav) folderMenu(e, f); };
+  if (bin) d.title = t('Solte um card aqui para apagar');
+  dropTarget(d, async id => { if (bin) { const b = S.bots.find(x => x.id === id); if (b && await delBot(b)) explore(); return; } fav ? setMeta(id, { fav: true }, f.name) : setMeta(id, { add: f.id }, f.name); });
   return d;
+}
+/* lixeira: cards apagados (personagens, grupos, conversas, pastas); clique ou botão direito = restaurar / apagar de vez */
+function drawTrash(g) {
+  [...(S.trash || [])].sort((a, b) => b.when - a.when).forEach(it => {
+    const c = el('div', 'card trashc'), pic = el('div', 'pic');
+    if (it.kind === 'folder') { c.classList.add('fcard'); c.style.setProperty('--fc', it.color || '#7f5bd6'); const ic = el('span', 'fbig'); ic.innerHTML = FOLDER_SVG; pic.append(ic); }
+    else face(pic, { image: it.image, name: it.name });
+    const kind = it.kind === 'chat' ? t('Conversa com {0}', it.botname || '?') : it.kind === 'folder' ? t('Pasta') : it.members ? t('Grupo · {0}', it.members) : t('Personagem');
+    const body = el('div', 'body'); body.append(el('h3', '', it.name), el('div', 'stat', kind + ' · ' + ago(new Date(it.when * 1000))));
+    if (it.shared) body.append(el('p', '', t('Só saiu deste perfil; os outros continuam com ele.')));
+    else if (it.kind === 'bot' && it.chats.length) body.append(el('p', '', it.chats.length === 1 ? t('Com 1 conversa') : t('Com {0} conversas', it.chats.length)));
+    c.append(pic, body);
+    const menu = e => { e.preventDefault(); e.stopPropagation(); popMenu(e, it.name, [[t('Restaurar'), () => restoreItem(it)], [t('Apagar de vez'), async () => {
+      if (!(await ask(t('Apagar "{0}" de vez? Não dá para desfazer.', it.name), t('Apagar'), true))) return; await api('/api/trash/' + it.id, { method: 'DELETE' }); explore(); }, 'danger']]); };
+    c.onclick = menu; c.oncontextmenu = menu; c.title = t('Clique ou botão direito: restaurar ou apagar de vez'); g.append(c);
+  });
+}
+async function restoreItem(it) { try { await api(`/api/trash/${it.id}/restore`, { method: 'POST' }); toast(t('Restaurado: {0}', it.name)); explore(); } catch (e) { toast(e.message, 6000); } }
+async function emptyTrash() {
+  if (!(await ask(t('Esvaziar a lixeira agora? Não dá para desfazer.'), t('Esvaziar'), true))) return false;
+  await api('/api/trash', { method: 'DELETE' }); toast(t('Lixeira vazia')); if (S.folder === 'trash') S.folder = ''; if (!location.hash || location.hash === '#/') explore(); return true;
 }
 function dropTarget(node, fn) {
   node.ondragover = e => { if (!S.drag) return; e.preventDefault(); node.classList.add('dropon'); };
@@ -321,24 +415,26 @@ async function setMeta(id, patch, where) {
 }
 function drawGrid() {
   const g = $('#grid'); if (!g) return; g.innerHTML = '';
+  if (S.folder === 'trash') return drawTrash(g);
   const inView = b => S.folder === 'fav' ? b.fav : S.folder ? inFolder(b, S.folder) : filtering() || !(b.folders || []).length;
   const list = S.bots.filter(b => inView(b) && (!S.cat || b.category === S.cat) && S.tags.every(x => hasTag(b, x)) && !S.xtags.some(x => hasTag(b, x)) &&
-    (!S.q || [b.name, b.short, b.category, ...(b.tags || [])].join(' ').toLowerCase().includes(S.q))).sort((a, b) => (b.fav ? 1 : 0) - (a.fav ? 1 : 0));
+    (!S.q || [b.name, b.short, b.category, ...(b.tags || [])].join(' ').toLowerCase().includes(S.q))).sort((a, b) => (b.fav ? 1 : 0) - (a.fav ? 1 : 0) || SORTS[sortBy()](a, b));
   if (!S.folder && !filtering() && folderView() === 'card' && S.bots.length) folderTiles().forEach(f => g.append(folderNode(f, true)));   // pastas como cards, antes dos personagens
   if (!list.length && S.bots.length) { if (S.folder || filtering()) g.replaceWith(Object.assign(el('div', 'empty', S.folder ? t('Pasta vazia. Arraste cards para cá.') : t('Nada com esse filtro.')), { id: 'grid' })); return; }
   if (!S.bots.length) {                                         // biblioteca vazia: card de criar com a estrela do app
     const c = el('div', 'card new'), pic = el('div', 'pic'); pic.innerHTML = STAR_SVG;
     const body = el('div', 'body'); body.append(el('h3', '', t('Criar personagem')), el('p', '', t('Comece um personagem do zero')));
-    c.append(pic, body); c.onclick = () => location.hash = '#/criar'; g.append(c); return;
+    c.append(pic, body); c.onclick = () => newFromTemplate(); g.append(c); return;
   }
   list.forEach(b => {
     const grp = (b.members || []).length > 0;
-    const c = el('div', 'card' + (grp ? ' grp' : '') + (b.fav ? ' favd' : '')), pic = el('div', 'pic'); face(pic, b); c.dataset.id = b.id;
+    const c = el('div', 'card' + (grp ? ' grp' : '') + (b.fav ? ' favd' : '')), pic = el('div', 'pic'), ph = el('span', 'ph'); face(ph, b); pic.append(ph); c.dataset.id = b.id;
     c.title = t('Botão direito: opções · arraste para uma pasta ou sobre outro card');
     const body = el('div', 'body'); body.append(el('h3', '', b.name));
+    if (b.stats) { const d = new Date(b.stats.last * 1000), st = el('div', 'stat', '💬 ' + b.stats.chats + ' · ' + ago(d)); st.title = d.toLocaleString(LOCALES[LANG]); body.append(st); }
     if (grp) { const fs = el('div', 'gav'); b.members.slice(0, 5).forEach(m => { const f = el('span'); face(f, m); f.title = m.name; fs.append(f); }); body.append(fs);
       pic.append(el('span', 'gbadge', t('Grupo · {0}', b.members.length))); }
-    if (b.fav) { const st = el('span', 'fstar', '★'); st.title = t('Favorito'); pic.append(st); }
+    if (b.fav) { const st = el('span', 'fstar'); st.innerHTML = STAR_SVG; st.title = t('Favorito'); pic.append(st); }
     body.append(el('p', '', b.short || b.personality || ''));
     const tg = el('div', 'tags'); [b.category && catLabel(b.category), ...(b.tags || []).slice(0, 4).map(tagLabel)].filter(Boolean).forEach(t => tg.append(el('span', 'tag', t))); body.append(tg);
     const x = el('button', 'del', '🗑'); x.title = t('Apagar personagem'); x.onclick = async e => { e.stopPropagation(); if (await delBot(b)) explore(); };
@@ -374,6 +470,9 @@ function cardMenu(e, b, grp) {
     [t('Pastas') + ' ›', () => folderPick(e, b)],
     S.folder && S.folder !== 'fav' && [t('Tirar desta pasta'), () => setMeta(b.id, { remove: S.folder }, t('Fora de {0}', (S.folders.find(x => x.id === S.folder) || {}).name || ''))],
     !grp && [t('Criar grupo'), () => togglePick(b.id)],
+    (b.profiles || []).length > 1 && [t('Tornar independente neste perfil'), async () => {
+      if (!(await ask(t('"{0}" está em {1} perfis. Fazer uma cópia só para este perfil? As conversas deste perfil vão para a cópia; editar a cópia não muda os outros perfis.', b.name, b.profiles.length), t('Tornar independente')))) return;
+      await api(`/api/bots/${b.id}/independent`, { method: 'POST' }); toast(t('Agora "{0}" é só deste perfil', b.name)); explore(); }],
     [t('Editar'), () => { location.hash = '#/criar/' + b.id; }],
     [t('Apagar'), async () => { if (await delBot(b)) explore(); }, 'danger']]);
 }
@@ -388,7 +487,7 @@ function folderMenu(e, f, inside) {
   popMenu(e, f.name, [
     !inside && [t('Abrir'), () => { S.folder = f.id; explore(); }],
     [t('Editar pasta'), () => folderModal(f)],
-    [t('Apagar pasta'), async () => { if (!(await ask(t('Apagar a pasta "{0}"? Os personagens dela voltam para o início.', f.name), t('Apagar'), true))) return;
+    [t('Apagar pasta'), async () => { if (!(await ask(t('Mandar a pasta "{0}" para a lixeira? Os personagens dela voltam para o início.', f.name), t('Apagar'), true))) return;
       await api('/api/folders/' + f.id, { method: 'DELETE' }); if (S.folder === f.id) S.folder = ''; explore(); }, 'danger']]);
 }
 /* card solto sobre outro card */
@@ -465,7 +564,7 @@ function effBot(b) {
   return Object.assign({}, b, { assets: [...(b.assets || []), ...b.members.flatMap(m => (m.assets || []).map(a => Object.assign({}, a, { name: m.name + ': ' + a.name })))],
     cast: [...b.members.map(m => ({ name: m.name, desc: m.identity || m.short || '' })), ...(b.cast || []).filter(c => !names.has(c.name.toLowerCase()))] });
 }
-async function room(bid, cid) {
+async function room(bid, cid, jump) {
   S.members = null;
   if (cid) { S.chat = await api('/api/chats/' + cid); bid = S.chat.bot; }
   const raw = await api('/api/bots/' + bid); S.bot = effBot(raw); S.members = (raw.members || []).length ? raw.members : null;
@@ -475,34 +574,72 @@ async function room(bid, cid) {
   const g = el('div', 'room'), left = el('aside', 'left'), mid = el('section', 'mid'), right = el('aside', 'right'); g.append(left, mid, right); v.append(g);
   // conversas
   left.append(Object.assign(el('a', 'btn ghost sm', t('← Explorar')), { href: '#/' }), (() => { const b = lbl(el('button', 'btn sm'), t('+ Nova conversa')); b.onclick = newChat; return b; })(), el('div', 'dim', t('Conversas')));
-  const cl = el('div', 'clist'); left.append(cl);
+  const cl = el('div', 'clist'), sq = el('input', 'csearch'); sq.type = 'search'; sq.placeholder = t('Buscar em todas as conversas…'); left.insertBefore(sq, left.lastChild); left.append(cl);
+  const res = el('div', 'clist sres'); res.hidden = true; left.append(res);
+  sq.oninput = () => { clearTimeout(sq.tm); sq.tm = setTimeout(async () => { const q = sq.value.trim(); cl.hidden = q.length >= 2; res.hidden = !cl.hidden; if (!cl.hidden) return;
+    let r; try { r = await api('/api/search?q=' + encodeURIComponent(q)); } catch { return; } if (sq.value.trim() !== q) return; res.innerHTML = '';
+    if (!r.length) res.append(el('div', 'dim', t('Nada encontrado.')));
+    r.forEach(x => { const it = el('div', 'ci sr'), sn = el('div', 'snip'); it.append(el('b', '', x.name));
+      sn.append(x.snip.slice(0, x.at), el('mark', '', x.snip.slice(x.at, x.at + x.len)), x.snip.slice(x.at + x.len)); it.append(sn);
+      it.title = new Date(x.updated * 1000).toLocaleString(LOCALES[LANG]); it.onclick = () => location.hash = `#/chat/${x.chat}/${x.i}`; res.append(it); }); }, 300); };
   list.forEach(c => { const i = el('div', 'ci' + (c.id === S.chat.id ? ' on' : '')); i.append(el('span', '', new Date(c.updated * 1000).toLocaleString(LOCALES[LANG], { dateStyle: 'short', timeStyle: 'short' }) + ' · ' + c.n + ' msgs'));
-    const x = el('button', 'btn ghost sm', '×'); x.title = t('Apagar conversa'); x.onclick = async e => { e.stopPropagation(); if (!(await ask(t('Apagar esta conversa?'), t('Apagar'), true))) return; await api('/api/chats/' + c.id, { method: 'DELETE' }); location.hash = '#/bot/' + bid; };
+    const x = el('button', 'btn ghost sm', '×'); x.title = t('Apagar conversa'); x.onclick = async e => { e.stopPropagation(); if (!(await ask(t('Mandar esta conversa para a lixeira?'), t('Apagar'), true))) return; await api('/api/chats/' + c.id, { method: 'DELETE' }); location.hash = '#/bot/' + bid; };
     i.append(x); i.onclick = () => location.hash = '#/chat/' + c.id; cl.append(i); });
   // mensagens e campo
   const msgs = el('div', 'msgs'); msgs.id = 'msgs'; mid.append(msgs);
-  const comp = el('div', 'composer'), ta = el('textarea'); ta.placeholder = t('Escreva… (Enter envia, Shift+Enter quebra linha)'); ta.id = 'input';
+  const comp = el('div', 'composer'), ta = el('textarea'); ta.placeholder = t('Escreva… (Enter envia, Shift+Enter quebra linha)'); ta.id = 'input'; ta.title = t('↑ edita a última mensagem · Ctrl+R refaz a resposta · Esc para a geração');
   const send = el('button', 'btn', t('Enviar')); send.id = 'send';
-  const more = el('button', 'btn ghost', '⋯'); more.title = t('Continuar a última resposta');
-  const dice = el('button', 'btn ghost', '🎲'); dice.title = t('Rolar dado');
+  const dice = el('button', 'btn ghost dice', '🎲'); dice.title = t('Rolar dado');
   dice.onclick = e => { e.stopPropagation(); const old = $('#dmenu'); if (old) { old.remove(); return; } const dm = el('div', 'mmenu dmenu'); dm.id = 'dmenu';
     ['d4', 'd6', 'd8', 'd10', 'd12', 'd20', '2d6', 'd100'].forEach(d => { const x = el('button', 'mi', '🎲 ' + d); x.onclick = () => { dm.remove(); const extra = ta.value.trim(); ta.value = ''; act('send', { text: '/' + d + (extra ? ' ' + extra : '') }); }; dm.append(x); });
     document.body.append(dm); placeMenu(dm, dice); setTimeout(() => document.addEventListener('click', function off() { dm.remove(); document.removeEventListener('click', off); }), 0); };
-  const pic = el('button', 'btn ghost', '🖼'); pic.title = t('Gerar imagem da cena'); pic.onclick = () => !S.busy && sceneModal();
-  comp.append(ta, pic, dice, more, send);
+  const wr = el('button', 'btn ghost', '✍'); wr.title = t('Escrever por mim: o modelo escreve sua próxima mensagem na caixa (sem enviar). O que já estiver na caixa vira a ideia.');
+  wr.onclick = async () => { if (S.busy || wr.disabled) return; wr.disabled = true; ta.classList.add('writing');
+    try { const r = await api(`/api/chats/${S.chat.id}/write`, { method: 'POST', body: { hint: ta.value.trim() } }); ta.value = r.text; ta.oninput(); ta.focus(); }
+    catch (e) { toast(e.message, 5000); } wr.disabled = false; ta.classList.remove('writing'); };
+  const taw = el('div', 'tawrap'); taw.append(ta); comp.append(taw, wr, send);   // ✍ ao lado de Enviar; ⋯ e 🖼 ficam ao lado das mensagens
+  const mods = S.bot.modules || {};
+  if (mods.dice || mods.choices) { const tools = el('div', 'ctools'); tools.append(dice); comp.append(tools); }   // 🎲 só com dados ou escolhas, fora da caixa à direita
   if (S.members) {                                                 // grupo: escolher quem age/fala primeiro na próxima resposta
     const fb = el('div', 'focusbar'); fb.append(el('span', 'dim', t('Fazer falar:')));
     S.members.forEach(mb => { const x = el('button', 'fchip'), f = el('span', 'fav'); face(f, mb); x.append(f, mb.name); x.title = t('{0} age e fala primeiro', mb.name);
       x.onclick = () => { if (S.busy) return; const tx = ta.value.trim(); ta.value = ''; ta.oninput(); act('send', { text: tx, focus: mb.name }); }; fb.append(x); });
     mid.append(fb);
   }
-  mid.append(comp);
+  const cbar = el('div', 'ctxbar'); cbar.id = 'ctxbar'; cbar.append(el('i'), el('i', 'dr'), el('i', 'rs')); S.ctx = null;
+  cbar.onclick = () => { const d = $('#ctxbody'); if (d) { d.parentNode.open = true; d.parentNode.scrollIntoView({ behavior: 'smooth', block: 'nearest' }); } };
+  taw.append(cbar); mid.append(comp);
   ta.onkeydown = e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send.click(); } };
-  ta.oninput = () => { ta.style.height = 'auto'; ta.style.height = Math.min(220, ta.scrollHeight) + 'px'; };
+  ta.oninput = () => { ta.style.height = 'auto'; ta.style.height = Math.min(220, ta.scrollHeight) + 'px'; drawCtx(); };
   send.onclick = () => { if (S.busy) { S.busy.abort(); return; } const t = ta.value.trim(); if (!t) return; ta.value = ''; ta.oninput(); act('send', { text: t }); };
-  more.onclick = () => !S.busy && act('continue', {});
+  $('#view').oncontextmenu = msgMenu; longPress(msgs);
   drawMsgs(); drawPanel(right);
+  if (jump != null) { const m = $('#msgs').children[jump]; if (m) { m.scrollIntoView({ block: 'center' }); m.classList.add('hit'); setTimeout(() => m.classList.remove('hit'), 2600); } }
   ta.focus();
+}
+/* botão direito (ou toque longo, no celular) dentro da conversa: sem o menu do navegador, menos nas caixas de texto (copiar/colar).
+   Numa mensagem: Copiar (a seleção ou a mensagem inteira) + as ações da barra dela; fora delas, só Copiar quando há texto selecionado */
+async function copyText(s) {
+  try { await navigator.clipboard.writeText(s); }
+  catch { const ta = el('textarea'); ta.value = s; ta.style.position = 'fixed'; ta.style.opacity = '0'; document.body.append(ta); ta.select(); const ok = document.execCommand('copy'); ta.remove(); if (!ok) { toast(t('Não deu para copiar')); return; } }
+  toast(t('Copiado'));
+}
+function msgMenu(e, at) {
+  if (e.target.closest('input, textarea, select, [contenteditable]')) return;   // caixas de texto: menu do navegador (colar, corretor)
+  e.preventDefault(); if (S.busy) return;
+  const sel = String(getSelection() || '').trim(), d = e.target.closest('#msgs > .msg');
+  const items = [];
+  if (sel) items.push(['⧉ ' + t('Copiar'), () => copyText(sel)]);
+  else if (d && d.copy) items.push(['⧉ ' + t('Copiar'), () => copyText(d.copy())]);
+  if (d && d.acts) d.acts.forEach(([ic, label, fn, cls]) => items.push([ic + ' ' + label, fn, cls]));
+  if (items.length) popMenu(at || e, null, items);
+}
+function longPress(box) {                                         // celular: segurar o dedo ~0,5 s abre o mesmo menu
+  let tm = null, x0 = 0, y0 = 0;
+  box.addEventListener('touchstart', e => { if (e.touches.length !== 1) return; const tc = e.touches[0]; x0 = tc.clientX; y0 = tc.clientY; clearTimeout(tm);
+    tm = setTimeout(() => { tm = null; if (!$('#cmenu')) msgMenu({ target: e.target, preventDefault() {} }, { clientX: x0, clientY: y0 }); }, 550); }, { passive: true });
+  box.addEventListener('touchmove', e => { const tc = e.touches[0]; if (tm && Math.hypot(tc.clientX - x0, tc.clientY - y0) > 10) { clearTimeout(tm); tm = null; } }, { passive: true });
+  ['touchend', 'touchcancel'].forEach(k => box.addEventListener(k, () => { clearTimeout(tm); tm = null; }));
 }
 /* várias aberturas: o usuário escolhe com qual começar (ou sorteia) */
 function pickGreeting(b) {
@@ -519,16 +656,21 @@ function pickGreeting(b) {
 async function newChat() {
   const g = await pickGreeting(S.bot); if (g === null) return; S.chat = await api('/api/chats', { method: 'POST', body: { bot: S.bot.id, greeting: g } }); location.hash = '#/chat/' + S.chat.id; }
 
+async function cutAt(i) {                                         // ✂ apagar a mensagem i e as seguintes
+  if (!(await ask(t('Apagar esta mensagem e as seguintes?'), t('Apagar'), true))) return;
+  S.chat = await api(`/api/chats/${S.chat.id}/cut`, { method: 'POST', body: { i } }); drawMsgs(); drawPanel($('.right'));
+}
 function groupFace(av) { av.classList.add('gav'); (S.members || []).slice(0, 3).forEach(mb => { const f = el('span'); face(f, mb); av.append(f); }); }
 function msgEl(m, i) {
   const b = S.bot, per = S.chat.persona || {}, d = el('div', 'msg ' + m.role);
-  if (m.role === 'intro') { d.append(el('div', 'txt', names(m.text))); d.firstChild.style.flex = '1'; return d; }
+  if (m.role === 'intro') { d.append(el('div', 'txt', names(m.text))); d.firstChild.style.flex = '1'; d.copy = () => names(m.text); return d; }
   if (m.role === 'image') {                                       // imagem da cena, gerada no chat
     const fig = el('figure', 'scene'), im = el('img'); im.src = imgUrl(m.image); im.alt = ''; im.onclick = () => window.open(imgUrl(m.image), '_blank');
     fig.append(im); if ((m.who || []).length) fig.append(el('figcaption', 'dim', m.who.join(', ')));
     const tools = el('div', 'tools'), x = el('button', '', '✂'); x.title = t('Apagar daqui para baixo');
-    x.onclick = async () => { if (!(await ask(t('Apagar esta mensagem e as seguintes?'), t('Apagar'), true))) return; S.chat = await api(`/api/chats/${S.chat.id}/cut`, { method: 'POST', body: { i } }); drawMsgs(); };
-    tools.append(x); fig.append(tools); d.append(fig); return d;
+    x.onclick = () => cutAt(i);
+    tools.append(x); fig.append(tools); d.append(fig);
+    d.acts = [['↗', t('Abrir'), () => window.open(imgUrl(m.image), '_blank')], ['✂', t('Apagar daqui para baixo'), x.onclick, 'danger']]; return d;
   }
   const av = el('div', 'av'); if (m.role === 'bot') { if (S.members) groupFace(av); else face(av, b); } else face(av, { image: per.image, name: per.name || 'V' });
   const bub = el('div', 'bub'), who = el('div', 'who', m.role === 'bot' ? b.name : (per.name || t('Você')));
@@ -543,11 +685,16 @@ function msgEl(m, i) {
     if (opts.length >= 2) { const cb = el('div', 'choices'); opts.forEach((o, k) => { const x = el('button', 'btn ghost sm choice', (k + 1) + '. ' + o); x.onclick = () => !S.busy && act('send', { text: o }); cb.append(x); }); bub.append(cb); }
   }
   const tools = el('div', 'tools'), last = i === S.chat.msgs.length - 1;
-  const tb = (t, title, fn) => { const x = el('button', '', t); x.title = title; x.onclick = fn; tools.append(x); };
+  d.acts = [];                                                    // as mesmas ações vão para o menu do botão direito / toque longo (msgMenu)
+  const side = el('span', 'tright');                              // canto inferior direito do balão: 🖼 em todas; ⋯ só na última resposta
+  const tb = (ic, title, fn, short, cls, box = tools) => { const x = el('button', cls === 'more' ? 'more' : '', ic); x.title = title; x.onclick = fn; box.append(x); d.acts.push([ic, short || title, fn, cls === 'danger' ? cls : '']); };
   tb('✎', t('Editar'), () => editMsg(i, tx));
-  if (last && m.role === 'bot') tb('↻', t('Gerar outra resposta'), () => !S.busy && act('regen', {}));
-  tb('✂', t('Apagar daqui para baixo'), async () => { if (!(await ask(t('Apagar esta mensagem e as seguintes?'), t('Apagar'), true))) return; S.chat = await api(`/api/chats/${S.chat.id}/cut`, { method: 'POST', body: { i } }); drawMsgs(); drawPanel($('.right')); });
-  bub.append(tools); d.append(av, bub); return d;
+  if (last && m.role === 'bot') tb('⋯', t('Continuar a última resposta'), () => !S.busy && act('continue', {}), null, 'more', side);
+  if (last && m.role === 'bot') tb('↻', t('Gerar outra resposta') + ' (Ctrl+R)', () => !S.busy && act('regen', {}));
+  if (!last) tb('⑂', t('Ramificar daqui: conversa nova com tudo até esta mensagem (esta continua igual)'), async () => { if (S.busy) return; const n = await api(`/api/chats/${S.chat.id}/branch`, { method: 'POST', body: { i } }); toast(t('Conversa nova criada a partir daqui')); location.hash = '#/chat/' + n.id; }, t('Ramificar daqui'));
+  tb('🖼', t('Gerar imagem da cena até esta mensagem'), () => !S.busy && sceneModal(i), null, '', side);
+  tb('✂', t('Apagar daqui para baixo'), () => cutAt(i), null, 'danger');
+  d.copy = () => names(S.chat.msgs[i].text); tools.append(side); bub.append(tools); d.append(av, bub); return d;
 }
 const names = s => String(s || '').replace(/\{\{user\}\}/gi, (S.chat && S.chat.persona && S.chat.persona.name) || t('Você')).replace(/\{\{char\}\}/gi, (S.bot && S.bot.name) || '');
 function choicesOf(text) {
@@ -557,7 +704,7 @@ function choicesOf(text) {
   for (let k = lines.length - 1; k >= 0; k--) { const m = lines[k].match(/^\(?\[?(\d)[.)\]:]\s*(.{2,160})$/); if (!m) break; out.unshift(m[2].replace(/[*_]/g, '').trim()); }
   return out.length <= 6 ? out : [];
 }
-function drawMsgs() { const box = $('#msgs'); box.innerHTML = ''; S.chat.msgs.forEach((m, i) => box.append(msgEl(m, i))); box.scrollTop = box.scrollHeight; }
+function drawMsgs() { loadCtx(); const box = $('#msgs'); box.innerHTML = ''; S.chat.msgs.forEach((m, i) => box.append(msgEl(m, i))); box.scrollTop = box.scrollHeight; }
 function editMsg(i, tx) {
   const ta = el('textarea'); ta.value = S.chat.msgs[i].text; ta.style.minHeight = Math.max(80, tx.offsetHeight + 20) + 'px'; tx.replaceWith(ta); ta.focus();
   const save = async () => { S.chat = await api(`/api/chats/${S.chat.id}/edit`, { method: 'POST', body: { i, text: ta.value } }); drawMsgs(); };
@@ -594,10 +741,10 @@ async function act(kind, body) {
 }
 
 /* imagem da cena: o modelo de texto descreve o momento e o gerador desenha os personagens presentes (e você, se estiver na cena) */
-async function sceneModal() {
+async function sceneModal(upto) {
   const L = await imgOpts(), first = (S.members || [S.bot])[0] || {};
   const bg = el('div', 'modal-bg'), m = el('div', 'modal'); bg.append(m); document.body.append(bg); bg.onclick = e => { if (e.target === bg) bg.remove(); };
-  m.append(el('h2', '', t('Imagem da cena')), el('p', 'dim', t('Desenha o momento atual da conversa com os personagens que estão na cena. Se você estiver nela, usa a sua aparência (ou um visual genérico).')));
+  m.append(el('h2', '', t('Imagem da cena')), el('p', 'dim', t('Desenha a conversa até esta mensagem, com os personagens que estão na cena. Se você estiver nela, usa a sua aparência (ou um visual genérico).')));
   const sty = el('select'); STYLES.forEach(v => sty.append(new Option(t(v), v))); sty.value = first.img_style || 'anime';
   const ck = ckptSelect(L); ck.onchange = () => { const i = (L.ckpt_info || {})[ck.value || L.ckpt] || {}; if (i.style === 'realista') sty.value = 'realista'; else if (i.style === 'anime' && sty.value === 'realista') sty.value = 'anime'; };
   const ns = el('label', 'chk'), nc = el('input'); nc.type = 'checkbox'; nc.checked = !!L.nsfw; ns.append(nc, t('Permitir NSFW nesta imagem'));
@@ -607,7 +754,7 @@ async function sceneModal() {
   const row = el('div', 'row'), no = el('button', 'btn ghost', t('Cancelar')), go = lbl(el('button', 'btn gen'), t('✨ Gerar'));
   no.onclick = () => bg.remove();
   go.onclick = async () => { bg.remove(); toast(S.status.comfy ? t('Gerando a cena… (~30 s)') : t('Gerando a cena… (~1–2 min; o chat pausa)'), 120000);
-    try { S.chat = await api(`/api/chats/${S.chat.id}/scene`, { method: 'POST', body: { style: sty.value, ckpt: ck.value, nsfw: nc.checked, extra: ex.value } }); $('#toast').hidden = true; drawMsgs(); }
+    try { S.chat = await api(`/api/chats/${S.chat.id}/scene`, { method: 'POST', body: { upto, style: sty.value, ckpt: ck.value, nsfw: nc.checked, extra: ex.value } }); $('#toast').hidden = true; drawMsgs(); }
     catch (e) { toast(t('Não deu para gerar: ') + e.message, 8000); } };
   row.append(no, go); m.append(row);
 }
@@ -618,7 +765,7 @@ function faceEditor(obj, onChange) {
   const w = el('div', 'faceed'), col = el('div', 'faceed-l'), f = el('div', 'face sm'); face(f, { image: obj.image, name: obj.name || 'V' });
   const fi = el('input'); fi.type = 'file'; fi.accept = 'image/*'; fi.hidden = true;
   const set = img => { obj.image = img; face(f, obj); onChange(img); };
-  const up = el('button', 'btn ghost sm', t('Enviar')); up.type = 'button'; up.title = t('Enviar imagem'); up.onclick = () => fi.click();
+  const up = el('button', 'btn ghost sm', t('Carregar imagem')); up.type = 'button'; up.title = t('Enviar imagem'); up.onclick = () => fi.click();
   fi.onchange = async () => { const fl = fi.files[0]; if (!fl) return; const r = await fetch('/api/upload', { method: 'POST', body: await fl.arrayBuffer() }).then(r => r.json()); set(r.image); };
   const gen = lbl(el('button', 'btn gen'), t('✨ Gerar')); gen.type = 'button'; gen.onclick = () => genStudio(obj, set);
   const rm = el('button', 'btn ghost sm', '×'); rm.type = 'button'; rm.title = t('Tirar imagem'); rm.onclick = () => set('');
@@ -699,26 +846,86 @@ async function genStudio(obj, onUse, members) {   // members (grupo): [{name, ge
   if ((members || []).some(mb => mb.name && saved.toLowerCase().includes('\n' + mb.name.toLowerCase() + ':'))) gp.value = saved; else rebuild();
   setMode('grupo'); if (obj.img_gframe && [...fr.options].some(o => o.value === obj.img_gframe)) fr.value = obj.img_gframe;
 }
-/* botão do "Você": a foto atual ou a inicial (Você → V, You → Y, senão a inicial do nome) */
-async function userBtn() {
-  const b = $('#ubtn'); if (!b) return; let u = {}; try { u = await api('/api/user'); } catch {}
-  b.innerHTML = ''; b.style.backgroundImage = u.image ? `url("${imgUrl(u.image)}")` : '';
+/* círculos dos perfis ao lado da busca: o principal à esquerda, o último usado no centro, + à direita (perfil novo rápido).
+   Cada um mostra a foto ou a inicial (Você → V, You → Y, senão a inicial do nome); o ativo tem o anel */
+function pDot(u, on, main) {
+  const b = el('button', 'ubtn' + (on ? ' on' : '')); b.type = 'button'; b.style.backgroundImage = u.image ? `url("${imgUrl(u.image)}")` : '';
   if (!u.image) { const n = (u.name || '').trim(); b.textContent = (!n || n === 'Você') ? t('Você').slice(0, 1) : n.slice(0, 1).toUpperCase(); }
   const g = [0, 1].find(i => G_ALIAS[i].test(String(u.gender || '').trim()));
-  b.title = [u.name || t('Você'), u.age && t('{0} anos', u.age), g != null ? GENDERS()[g] : u.gender].filter(Boolean).join(' · ');
+  b.title = [(main ? '★ ' : '') + (u.name || t('Você')), u.age && t('{0} anos', u.age), g != null ? GENDERS()[g] : u.gender].filter(Boolean).join(' · ') + '\n' + (on ? t('Clique: editar · botão direito: trocar de perfil') : t('Clique: usar este perfil · botão direito: trocar de perfil'));
+  b.onclick = () => on ? userModal() : useProfile(u); b.oncontextmenu = profileMenu; return b;
 }
-/* 👤 "Você" padrão: nome, gênero, idade, sobre e rosto com que as conversas novas começam */
-async function userModal() {
-  const u = await api('/api/user'); const bg = el('div', 'modal-bg'), m = el('div', 'modal'); bg.append(m); document.body.append(bg); bg.onclick = e => { if (e.target === bg) bg.remove(); };
-  m.append(el('h2', '', (u.name || '').trim() ? t('Você ({0})', u.name.trim()) : t('Você (padrão)')), el('p', 'dim', t('Conversas novas começam com estes dados. Mudanças feitas dentro de uma conversa ficam só nela.')));
+async function userBtn() {
+  const box = $('#pdots'); if (!box) return; let d; try { d = await api('/api/profiles'); } catch { return; }
+  const main = d.list.find(x => x.id === d.main), mid = d.list.filter(x => x.id !== d.main).sort((a, b) => (b.used || 0) - (a.used || 0))[0];
+  const add = el('button', 'ubtn padd'); add.type = 'button'; add.textContent = '+'; add.title = t('Novo perfil'); add.onclick = quickProfile; add.oncontextmenu = profileMenu;
+  box.replaceChildren(pDot(main, main.id === d.active, true), ...(mid ? [pDot(mid, mid.id === d.active)] : []), add);
+}
+/* + : perfil novo só com o nome (o resto depois, clicando no círculo); "Mais opções" abre a janela completa */
+async function quickProfile() {
+  const bg = el('div', 'modal-bg'), m = el('div', 'modal qprof'); bg.append(m); document.body.append(bg); bg.onclick = e => { if (e.target === bg) bg.remove(); };
+  const nm = el('input'); nm.placeholder = t('Nome'); const lk = el('label', 'chk'), cb = el('input'); cb.type = 'checkbox'; lk.append(cb, t('Ver também os personagens do perfil principal'));
+  const row = el('div', 'row'), more = el('button', 'btn ghost', t('Mais opções')), no = el('button', 'btn ghost', t('Cancelar')), ok = el('button', 'btn', t('Criar'));
+  more.style.marginRight = 'auto'; more.onclick = () => { bg.remove(); userModal(true); }; no.onclick = () => bg.remove();
+  ok.onclick = async () => { if (!nm.value.trim()) return toast(t('Dê um nome ao perfil')); const d = await api('/api/profiles');
+    await api('/api/profiles', { method: 'POST', body: { name: nm.value.trim(), img_style: 'anime', inherit: cb.checked ? [d.main] : [] } }); bg.remove(); toast(t('Perfil: {0}', nm.value.trim())); userBtn();
+    goHome(); };
+  nm.onkeydown = e => { if (e.key === 'Enter') ok.click(); };
+  row.append(more, no, ok); m.append(el('h2', '', t('Novo perfil')), field(t('Nome'), nm), lk, row); nm.focus();
+}
+/* perfis do "Você": botão direito no avatar troca na hora; o ativo é o padrão das conversas novas */
+const pItem = (u, on, main) => { const s = el('span', 'fmi'), f = el('span', 'pface'); face(f, u); s.append(f, (u.name || '').trim() || t('Você'));
+  if (main) { const st = el('span', 'pmain', '★'); st.title = t('Perfil principal'); s.append(st); } if (on !== undefined) s.append(el('span', 'fchk', on ? '✓' : '')); return s; };
+/* trocar de perfil: cada um tem os seus personagens e conversas, então volta para a tela de cards */
+async function useProfile(u) {
+  await api(`/api/profiles/${u.id}/use`, { method: 'POST' }); toast(t('Perfil: {0}', u.name || t('Você'))); userBtn(); goHome();
+}
+/* volta para a tela de cards (início ou uma pasta), sem filtros de tag */
+function goHome(folder = '') { S.folder = folder; S.tags = []; S.xtags = []; if (location.hash && location.hash !== '#/') location.hash = '#/'; else explore(); }
+async function profileMenu(e) {
+  e.preventDefault(); const d = await api('/api/profiles');
+  popMenu(e, t('Perfis'), [...d.list.map(u => [pItem(u, u.id === d.active, u.id === d.main), () => u.id !== d.active && useProfile(u)]),
+    ['+ ' + t('Novo perfil'), () => userModal(true)]]);
+}
+/* 👤 "Você" padrão: nome, gênero, idade, sobre e rosto com que as conversas novas começam. Em cima, os perfis (clique troca) */
+async function userModal(isNew) {
+  const d = await api('/api/profiles'), u = isNew ? { name: '', img_style: 'anime' } : d.list.find(x => x.id === d.active);
+  const old = $('#umodal'); if (old) old.remove();
+  const bg = el('div', 'modal-bg'), m = el('div', 'modal'); bg.id = 'umodal'; bg.append(m); document.body.append(bg); bg.onclick = e => { if (e.target === bg) bg.remove(); };
+  const tabs = el('div', 'ptabs');
+  d.list.forEach(x => { const b = el('button', 'ptab' + (!isNew && x.id === d.active ? ' on' : '')); b.append(pItem(x, undefined, x.id === d.main)); b.title = t('Usar este perfil');
+    b.onclick = async () => { if (!isNew && x.id === d.active) return; if (x.id !== d.active) await useProfile(x); userModal(); }; tabs.append(b); });
+  const nb = el('button', 'ptab' + (isNew ? ' on' : ''), '+ ' + t('Novo perfil')); nb.onclick = () => userModal(true); tabs.append(nb);
+  m.append(tabs);
+  m.append(el('h2', '', isNew ? t('Novo perfil') : (u.name || '').trim() ? t('Você ({0})', u.name.trim()) : t('Você (padrão)')), el('p', 'dim', t('Conversas novas começam com estes dados. Mudanças feitas dentro de uma conversa ficam só nela.')));
+  if (!isNew) {                                                   // estrela: o principal abre com o app e não pode ser apagado
+    const mr = el('div', 'pmainrow');
+    if (u.id === d.main) mr.append(el('span', 'dim', '★ ' + t('Perfil principal: abre junto com o app e não pode ser apagado.')));
+    else { const mb = el('button', 'btn ghost sm', '★ ' + t('Tornar principal')); mb.onclick = async () => { await api(`/api/profiles/${u.id}/main`, { method: 'POST' }); toast(t('Perfil principal: {0}', u.name || t('Você'))); userModal(); }; mr.append(mb); }
+    m.append(mr);
+  }
+  let inherit = [];
+  if (isNew) {                                                    // herdar: os mesmos personagens de outros perfis (as conversas não vêm)
+    const box = el('div', 'pinherit');
+    d.list.forEach(x => { const lb = el('label', 'chk pinh'), cb = el('input'); cb.type = 'checkbox'; cb.onchange = () => { inherit = cb.checked ? [...inherit, x.id] : inherit.filter(y => y !== x.id); }; lb.append(cb, pItem(x, undefined, x.id === d.main)); box.append(lb); });
+    m.append(field(t('Herdar personagens de'), box), el('p', 'dim', t('Os personagens ficam compartilhados (editar num perfil muda nos dois); as conversas são de cada perfil. Para separar um, botão direito no card → Tornar independente neste perfil.')));
+  }
   m.append(faceEditor(u, () => {}));
   const nm = el('input'); nm.value = u.name || ''; const ag = el('input'); ag.value = u.age || ''; const g = genderField(u.gender);
   const ap = el('textarea'); ap.value = u.appearance || ''; ap.rows = 3; ap.placeholder = t('Corpo, rosto, cabelo, olhos, roupas… (usada nas imagens de cena)');
   const ab = el('textarea'); ab.value = u.about || ''; ab.placeholder = t('História, personalidade, gostos…');
   const r3 = el('div', 'three'); r3.append(field(t('Nome'), nm), field(t('Idade'), ag), field(t('Gênero'), g.node)); m.append(r3, field(t('Aparência'), ap), field(t('Sobre você'), ab));
   const row = el('div', 'row'), no = el('button', 'btn ghost', t('Cancelar')), ok = el('button', 'btn', t('Salvar'));
+  if (!isNew && d.list.length > 1 && u.id !== d.main) { const del = el('button', 'btn ghost', t('Apagar perfil')); del.style.marginRight = 'auto'; del.style.color = 'var(--bad)';
+    del.onclick = async () => { if (!(await ask(t('Apagar o perfil "{0}"? Os personagens que só ele tem e as conversas dele vão para a lixeira do perfil principal.', u.name || t('Você')), t('Apagar'), true))) return;
+      await api('/api/profiles/' + u.id, { method: 'DELETE' }); userBtn(); userModal(); goHome(); };
+    row.append(del); }
   no.onclick = () => bg.remove();
-  ok.onclick = async () => { await api('/api/user', { method: 'POST', body: { name: nm.value, age: ag.value, gender: g.value, appearance: ap.value, about: ab.value, image: u.image || '', img_prompt: u.img_prompt || '', img_style: u.img_style || 'anime' } }); bg.remove(); toast(t('Salvo')); userBtn(); };
+  ok.onclick = async () => { const body = { name: nm.value, age: ag.value, gender: g.value, appearance: ap.value, about: ab.value, image: u.image || '', img_prompt: u.img_prompt || '', img_style: u.img_style || 'anime' };
+    if (isNew && !nm.value.trim()) return toast(t('Dê um nome ao perfil'));
+    if (isNew) body.inherit = inherit;
+    await api(isNew ? '/api/profiles' : '/api/user', { method: 'POST', body }); bg.remove(); toast(t('Salvo')); userBtn();
+    if (isNew) goHome(); };
   row.append(no, ok); m.append(row);
 }
 /* gênero: lista masculino / feminino / outro (outro abre um campo para especificar) */
@@ -773,6 +980,29 @@ function drawPanel(right) {
       const m = el('div', 'meter'), bar = el('i'); bar.style.left = '50%'; bar.style.width = '0'; if (a >= 0) bar.style.width = (a / 2) + '%'; else { bar.style.left = (50 + a / 2) + '%'; bar.style.width = (-a / 2) + '%'; } m.append(bar); body.append(m); });
     right.append(d);
   }
+  // nota da conversa: entra em toda resposta, só nesta conversa
+  { const [d, body] = sec(t('Nota da conversa') + (c.note ? ' ●' : ''), o(!!c.note)), ta = el('textarea');
+    ta.value = c.note || ''; ta.rows = 3; ta.placeholder = t('Ex.: a cena é à noite; ela está desconfiada; ritmo lento.');
+    body.append(el('div', 'dim', t('Entra em toda resposta, só nesta conversa. Use para guiar a cena: tom, ritmo, o que deve acontecer.')), ta);
+    const sv = el('button', 'btn sm', t('Salvar')); sv.onclick = async () => { S.chat = await api(`/api/chats/${c.id}/note`, { method: 'POST', body: { note: ta.value } }); toast(t('Nota salva')); drawPanel(right); };
+    body.append(sv); right.append(d); }
+  // diário do personagem: entradas em 1ª pessoa escritas pelo modelo, guardadas na conversa
+  { const di = c.diary || [], [d, body] = sec(t('Diário') + (di.length ? ' · ' + di.length : ''), o(false));
+    body.append(el('div', 'dim', t('O personagem escreve o que pensa de verdade sobre o que aconteceu até aqui. Só você lê; não entra nas respostas.')));
+    let who = null; if (S.members) { who = el('select'); S.members.forEach(mb => who.append(new Option(mb.name, mb.name))); const lw = di.at(-1); if (lw) who.value = lw.who; body.append(field(t('Quem escreve'), who)); }
+    const wr = el('button', 'btn sm', t('Escrever no diário'));
+    wr.onclick = async () => { wr.disabled = true; wr.textContent = t('Escrevendo…');
+      try { S.chat = await api(`/api/chats/${c.id}/diary`, { method: 'POST', body: { who: who ? who.value : '' } }); drawPanel(right); }
+      catch (e) { toast(e.message, 5000); wr.disabled = false; wr.textContent = t('Escrever no diário'); } };
+    body.append(wr);
+    [...di].reverse().forEach((x, i) => { const it = el('div', 'dentry' + (i ? '' : ' open')), hd = el('div', 'dhead');
+      hd.append(el('b', '', new Date(x.at * 1000).toLocaleString(LOCALES[LANG], { dateStyle: 'medium', timeStyle: 'short' }) + (S.members && x.who ? ' · ' + x.who : '')));
+      const del = el('button', 'btn ghost sm', '×'); del.title = t('Apagar entrada');
+      del.onclick = async e => { e.stopPropagation(); if (!(await ask(t('Apagar esta entrada do diário?'), t('Apagar'), true))) return; S.chat = await api(`/api/chats/${c.id}/diary`, { method: 'POST', body: { delete: x.id } }); drawPanel(right); };
+      hd.append(del); hd.onclick = () => it.classList.toggle('open');
+      
+      const tx = el('div', 'dtext'); tx.append(rich(x.text)); tx.onclick = hd.onclick; it.append(hd, tx); body.append(it); });
+    right.append(d); }
   // você
   { const [d, body] = sec(t('Você'), o(false)), per = c.persona || {}, inputs = {};
     body.append(el('div', 'dim', t('Só nesta conversa. O padrão das conversas novas fica no botão 👤 do topo.')));
@@ -782,8 +1012,13 @@ function drawPanel(right) {
     const ap = el('textarea'); ap.value = per.appearance || ''; ap.rows = 3; ap.placeholder = t('Corpo, rosto, cabelo, olhos, roupas… (usada nas imagens de cena)'); inputs.appearance = ap; body.append(field(t('Aparência'), ap));
     const ab = el('textarea'); ab.value = per.about || ''; ab.placeholder = t('História, personalidade, gostos…'); inputs.about = ab; body.append(field(t('Sobre você'), ab));
     const sv = el('button', 'btn sm', t('Salvar')); sv.onclick = async () => { const p = { image: per.image || '', img_prompt: per.img_prompt || '' }; for (const k in inputs) p[k] = inputs[k].value; S.chat = await api(`/api/chats/${c.id}/persona`, { method: 'POST', body: p }); toast(t('Salvo')); drawMsgs(); };
-    const rs = el('button', 'btn ghost sm', t('Usar o padrão')); rs.onclick = async () => { const u = await api('/api/user'); S.chat = await api(`/api/chats/${c.id}/persona`, { method: 'POST', body: { name: u.name, gender: u.gender, age: u.age, appearance: u.appearance || '', about: u.about, image: u.image || '', img_prompt: u.img_prompt || '' } }); drawMsgs(); drawPanel(right); };
+    const rs = el('button', 'btn ghost sm', t('Usar um perfil')); const useP = async u => { S.chat = await api(`/api/chats/${c.id}/persona`, { method: 'POST', body: { name: u.name, gender: u.gender, age: u.age, appearance: u.appearance || '', about: u.about, image: u.image || '', img_prompt: u.img_prompt || '' } }); drawMsgs(); drawPanel(right); };
+    rs.onclick = async e => { const d = await api('/api/profiles'); if (d.list.length < 2) return useP(d.list[0]); popMenu(e, t('Usar um perfil'), d.list.map(u => [pItem(u, u.id === d.active), () => useP(u)])); };
     const rw = el('div', 'row'); rw.append(rs, sv); body.append(rw); right.append(d); }
+  // contexto: quanto do limite do modelo a próxima resposta usa (preenchido por drawCtx)
+  { const [d, body] = sec(t('Contexto'), o(false)), ctxb = el('div'); ctxb.id = 'ctxbody'; ctxb.className = 'ctxin'; d.ontoggle = () => d.open && drawCtx();
+    const vp = el('button', 'btn ghost sm', t('Ver o prompt')); vp.title = t('O texto exato que a próxima resposta manda ao modelo'); vp.onclick = promptModal;
+    body.append(ctxb, vp); right.append(d); drawCtx(); loadCtx(); }
   // memória
   { const [d, body] = sec(t('Memória'), o(false));
     body.append(el('div', 'dim', t('Fatos fixos desta conversa (o personagem nunca esquece):')));
@@ -800,13 +1035,59 @@ function drawPanel(right) {
   // modelo
   { const [d, body] = sec(t('Modelo'), o(false)); modelBox(body); right.append(d); }
 }
+/* "Ver o prompt": o que a próxima resposta mandaria ao modelo (só leitura, com copiar) */
+async function promptModal() {
+  let r; try { r = await api(`/api/chats/${S.chat.id}/prompt`); } catch (e) { toast(e.message); return; }
+  const bg = el('div', 'modal-bg'), m = el('div', 'modal wide pview'); bg.append(m); document.body.append(bg); bg.onclick = e => { if (e.target === bg) bg.remove(); };
+  const R = { system: t('Sistema'), user: t('Usuário'), assistant: t('Modelo') };
+  m.append(el('h2', '', t('Prompt da próxima resposta')), el('p', 'dim', t('Só leitura. É o que o modelo recebe se você enviar agora (sem a sua mensagem nova).')));
+  const box = el('div', 'pmsgs'); r.messages.forEach(x => { const it = el('div', 'pm ' + x.role); it.append(el('b', '', R[x.role] || x.role), el('pre', '', x.content)); box.append(it); }); m.append(box);
+  const row = el('div', 'row'), cp = el('button', 'btn ghost', t('Copiar')), cl = el('button', 'btn', t('Fechar'));
+  cp.onclick = () => copyText(r.messages.map(x => `### ${x.role}\n${x.content}`).join('\n\n'));
+  cl.onclick = () => bg.remove(); row.append(cp, cl); m.append(row);
+}
+/* medidor de contexto: o servidor monta o prompt da próxima resposta e diz quanto cada parte ocupa */
+const CTX_PARTS = () => [['sheet', t('Ficha e regras'), '#8b6cff'], ['facts', t('Fatos fixos'), '#c78bff'], ['summary', t('Resumo'), '#5fb3ff'], ['recall', t('Lembranças'), '#4fd1c5'],
+  ['lore', t('Histórias'), '#7fd39a'], ['history', t('Mensagens'), '#f2c86b'], ['extra', t('Instruções do turno'), '#f0957a']];
+let ctxSeq = 0;
+function loadCtx() {
+  const id = S.chat && S.chat.id, n = ++ctxSeq; if (!id) return; clearTimeout(loadCtx.tm);
+  loadCtx.tm = setTimeout(async () => { let x; try { x = await api(`/api/chats/${id}/context`); } catch { return; }
+    if (n !== ctxSeq || !S.chat || S.chat.id !== id) return; S.ctx = x; drawCtx(); }, 300);
+}
+function drawCtx() {
+  const x = S.ctx; if (!x) return;
+  const k = x.real ? x.real / (x.total || 1) : 1, used = x.real || x.total, ta = $('#input');      // estimativa das partes ajustada à contagem real
+  const draft = ta && ta.value.trim() ? Math.round((ta.value.length / 3.3 + 4) * k) : 0;
+  const fmt = v => Math.round(v).toLocaleString(LOCALES[LANG]), pct = v => Math.max(0, Math.min(100, v / x.ctx * 100)), over = used + draft + x.reply > x.ctx;
+  const head = t('Contexto: {0} de {1} tokens ({2}%)', fmt(used + draft), fmt(x.ctx), Math.round((used + draft) / x.ctx * 100));
+  const bar = $('#ctxbar');
+  if (bar) { const [u, d, r] = bar.children; bar.classList.toggle('over', over);
+    u.style.width = pct(used) + '%'; d.style.left = pct(used) + '%'; d.style.width = pct(draft) + '%'; r.style.left = pct(used + draft) + '%'; r.style.width = pct(x.reply) + '%';
+    bar.title = head + '\n' + t('Reserva para a resposta: {0}', fmt(x.reply)) + (x.exact ? '' : '\n' + t('(estimado: o modelo está desligado)')); }
+  const body = $('#ctxbody'); if (!body || !body.closest('details').open) return; body.innerHTML = '';                 // seção fechada: só a barra
+  body.append(el('div', over ? 'bad' : '', head), el('div', 'dim', x.exact ? t('Contado pelo modelo.') : t('Estimado: o modelo está desligado.')));
+  const stack = el('div', 'ctxstack'), legend = el('div', 'ctxleg');
+  const row = (label, v, color, cls) => { const sw = el('i', cls || ''); if (color) sw.style.background = color; const r = el('div'); r.append(sw, el('span', '', label), el('b', '', fmt(v))); legend.append(r); };
+  CTX_PARTS().forEach(([key, label, color]) => { const v = x.parts[key] * k; if (!v) return;
+    const seg = el('i'); seg.style.width = pct(v) + '%'; seg.style.background = color; seg.title = label + ': ' + fmt(v); stack.append(seg);
+    row(key === 'history' ? t('Mensagens ({0} de {1})', x.in, x.msgs) : label, v, color); });
+  if (draft) { const seg = el('i', 'dr'); seg.style.width = pct(draft) + '%'; stack.append(seg); row(t('Rascunho'), draft, '', 'dr'); }
+  const rs = el('i', 'rs'); rs.style.width = pct(x.reply) + '%'; rs.title = t('Reserva para a resposta: {0}', fmt(x.reply)); stack.append(rs);
+  row(t('Reserva para a resposta'), x.reply, '', 'rs'); row(t('Livre'), Math.max(0, x.ctx - used - draft - x.reply), '', 'free');
+  body.append(stack, legend);
+  if (x.summarized) body.append(el('div', 'dim', t('{0} mensagens antigas entram só pelo resumo.', x.summarized)));
+  if (x.out) body.append(el('div', 'dim', t('{0} mensagens antigas ficaram fora: o modelo só as vê pela memória longa, até o próximo resumo.', x.out)));
+  if (over) body.append(el('div', 'bad', t('Passou do limite do modelo. Aumente o contexto em ⚙ Configurações ou diminua a resposta máxima.')));
+}
 async function modelBox(body) {
   const cfg = await api('/api/config'), ch = el('button', 'btn ghost sm', (cfg.model ? cfg.model.split(/[\\/]/).pop().replace(/\.gguf$/, '') : t('nenhum')) + ' ▾');
-  ch.onclick = e => { e.stopPropagation(); modelMenu(ch); }; body.append(field(t('Modelo'), ch));
-  const num = (k, t, min, max, step) => { const i = el('input'); i.type = 'number'; i.min = min; i.max = max; i.step = step; i.value = cfg[k]; i.onchange = () => api('/api/config', { method: 'POST', body: { [k]: +i.value } }); body.append(field(t, i)); };
+  ch.onclick = e => { e.stopPropagation(); modelMenu(ch); }; const mf = field(t('Modelo'), ch); mf.title = t('Modelo de texto em uso. Clique para trocar; vale para todas as conversas.'); body.append(mf);
+  const H = CFG_HINTS();                                          // as mesmas dicas das configurações
+  const num = (k, label, min, max, step) => { const i = el('input'); i.type = 'number'; i.min = min; i.max = max; i.step = step; i.value = cfg[k]; i.onchange = async () => { const c = await api('/api/config', { method: 'POST', body: { [k]: i.value } }); cfg[k] = c[k]; i.value = c[k]; }; const f = field(label, i); f.title = H[k] || ''; body.append(f); };
   num('temperature', t('Temperatura (criatividade)'), 0.1, 2, 0.05); num('max_tokens', t('Tamanho máximo da resposta (tokens)'), 100, 2000, 50); num('min_p', 'min_p', 0, 0.5, 0.01);
   const lk = el('label', 'chk'), cb = el('input'); cb.type = 'checkbox'; cb.checked = cfg.lock; cb.onchange = () => api('/api/config', { method: 'POST', body: { lock: cb.checked } });
-  lk.append(cb, t('Trava de RP (só se o modelo desviar)')); body.append(lk);
+  lk.append(cb, t('Trava de RP (só se o modelo desviar)')); lk.title = H.lock; body.append(lk);
 }
 function listEditor(items, ph, multi) {
   const box = el('div', 'list-ed'), add = lbl(el('button', 'btn ghost sm'), t('+ adicionar'));
@@ -882,10 +1163,10 @@ async function bootScreen(first) {
     let sb = $('#boot-start');
     if (!info.ready && info.phase !== 'loading' && su.llama && su.model) {         // modelo parado (não está carregando): oferece ligar
       if (!sb) { sb = el('button', 'btn', t('Ligar o modelo')); sb.id = 'boot-start'; sb.onclick = async () => { sb.disabled = true; await api('/api/start', { method: 'POST' }); }; $('#boot .prog').append(sb); }
-      sb.hidden = false; sb.disabled = false; $('#boot-e').textContent = ''; $('#boot-l').textContent = info.error ? t('Erro: ') + info.error : t('O modelo está desligado.'); return;
+      sb.hidden = false; sb.disabled = false; $('#boot-e').textContent = ''; $('#boot-l').textContent = info.error ? t('Erro: ') + info.error : t('O modelo está desligado.'); $('#boot-l').classList.toggle('berr', !!info.error); return;
     } else if (sb) sb.hidden = true;
     shown = Math.max(shown, info.pct); $('#boot-bar').style.width = (shown * 100).toFixed(1) + '%';
-    $('#boot-l').textContent = info.error ? t('Erro: ') + info.error : `${t(info.label)} · ${Math.round(shown * 100)}%`;
+    $('#boot-l').textContent = info.error ? t('Erro: ') + info.error : `${t(info.label)} · ${Math.round(shown * 100)}%`; $('#boot-l').classList.toggle('berr', !!info.error);
     $('#boot-e').textContent = info.ready ? '' : fmtEta(info.eta);
     const ul = $('#boot-steps'); ul.innerHTML = ''; let now = false;
     info.steps.forEach(st => { const li = el('li', st.done ? 'done' : now ? '' : 'now'); if (!st.done) now = true;
@@ -902,14 +1183,107 @@ async function bootScreen(first) {
   document.documentElement.lang = LOCALES[LANG];
   if (new URLSearchParams(location.search).get('app') === '1') { document.body.classList.add('app'); document.documentElement.classList.add('app'); }   // dentro da janela própria: fundo translúcido
   bootSky('#sky', 22);
-  { const ub = el('button', 'ubtn'); ub.id = 'ubtn'; ub.onclick = userModal; $('#bar .bl').append(ub); userBtn(); }
+  api('/api/version').then(v => { if (v && v.version) document.body.append(el('div', 'verwm', 'Oniria ' + v.version)); }).catch(() => {});   // marca d'água discreta
+  { const pd = el('div', 'pdots'); pd.id = 'pdots'; $('#bar .bl').append(pd); userBtn(); }
   $('#search').placeholder = t('Buscar personagens…'); $('#b-import').textContent = t('Importar'); lbl($('#b-new'), t('+ Criar personagem')); $('#b-off').title = t('Desligar tudo (libera a placa)');
   $('#boot-l').textContent = t('Preparando…');
   const lb = el('select', 'btn ghost lang'); lb.title = 'Language / Idioma'; Object.entries(LANGS).forEach(([k, n]) => lb.append(new Option(n, k))); lb.value = LANG;
   lb.onchange = async () => { const nl = lb.value; try { localStorage.setItem('oniria-lang', nl); } catch {} try { await api('/api/config', { method: 'POST', body: { lang: nl } }); } catch {} location.reload(); };
   $('#b-off').before(lb);
+  const gear = el('button', 'btn ghost gear', '⚙'); gear.id = 'b-cfg'; gear.title = t('Configurações'); gear.onclick = () => settingsModal(); $('#b-off').before(gear);
   api('/api/config').then(c => { if (c.lang !== LANG) api('/api/config', { method: 'POST', body: { lang: LANG } }); }).catch(() => {});   // o personagem responde no idioma da interface
 })();
+/* ---------- ⚙ configurações do app: geração, memória e contexto, programas e pastas, dados ---------- */
+const CFG_TABS = () => [
+  [t('Geração'), [['temperature', t('Temperatura (criatividade)'), 0.1, 2, 0.05], ['max_tokens', t('Tamanho máximo da resposta (tokens)'), 100, 4000, 50],
+    ['top_p', 'top_p', 0, 1, 0.01], ['top_k', 'top_k', 0, 200, 1], ['min_p', 'min_p', 0, 0.5, 0.01], ['repeat_penalty', t('Penalidade de repetição'), 1, 2, 0.01], ['lock', t('Trava de RP (só se o modelo desviar)')]]],
+  [t('Memória e contexto'), [['ctx', t('Janela de contexto (tokens)'), 2048, 262144, 1024], ['gpu_layers', t('Camadas na placa de vídeo (99 = todas)'), 0, 999, 1],
+    ['summary_every', t('Resumo automático: a cada N mensagens que saem da janela'), 2, 200, 1], ['note_every', t('Lembrete do personagem a cada N mensagens'), 0, 50, 1],
+    ['rag_top_k', t('Memória longa: trechos lembrados por resposta'), 0, 20, 1], ['rag_threshold', t('Memória longa: semelhança mínima (0 a 1)'), 0, 1, 0.01], ['rag_protect', t('Memória longa: últimas N mensagens ficam fora da busca'), 0, 100, 1]]],
+  [t('Programas e pastas'), [['llama_bin', t('llama-server (vazio = automático)')], ['models_dir', t('Pasta dos modelos (vazio = models/ do Oniria)')], ['comfy_dir', t('Pasta do ComfyUI')],
+    ['comfy_args', t('Argumentos extras do ComfyUI')], ['llm_url', t('Endereço do modelo de texto')], ['emb_url', t('Endereço da memória')], ['comfy_url', t('Endereço do ComfyUI')]]],
+  [t('Seus dados'), null], [t('Apagar'), 'reset']];
+/* ⚙ → Apagar: em massa e de vez, sempre com aviso. what = o que o servidor apaga (server.reset) */
+const RESETS = () => [
+  [t('Perfis'), t('Apaga todos os perfis e as conversas deles. Fica um "Você" em branco, com todos os personagens.'),
+    [[t('Apagar todos os perfis'), 'profiles', t('Apagar TODOS os perfis e TODAS as conversas? Fica um perfil "Você" em branco, com os personagens. Não dá para desfazer.')]]],
+  [t('Personagens'), t('Apaga personagens e grupos de todos os perfis, com as conversas deles. Perfis e pastas ficam.'),
+    [[t('Apagar os criados'), 'bots', t('Apagar todos os personagens e grupos criados ou importados, de todos os perfis, com as conversas deles? Os padrão do Oniria ficam. Não dá para desfazer.')],
+     [t('Apagar criados e padrão'), 'bots_all', t('Apagar TODOS os personagens e grupos, inclusive os padrão do Oniria, com as conversas deles? Não dá para desfazer.')]]],
+  [t('Reset total'), t('Volta ao começo: perfis, personagens (inclusive os padrão), conversas, pastas, imagens e memória. Modelos, programas e ajustes ficam.'),
+    [[t('Reset total'), 'all', t('Apagar TUDO: perfis, personagens, conversas, pastas, imagens e memória? Não dá para desfazer.')]]]];
+function drawReset(body) {
+  let back = false;
+  RESETS().forEach(([title, desc, acts]) => {
+    const box = el('div', 'rbox'), row = el('div', 'row left'); box.append(el('h3', '', title), el('p', 'dim', desc));
+    acts.forEach(([label, what, warn]) => { const b = el('button', 'btn ghost sm red', label); b.title = desc;
+      b.onclick = async () => { const w = what === 'all' && back ? 'all_defaults' : what;
+        if (!(await ask(warn + (w === 'all_defaults' ? ' ' + t('Os personagens padrão voltam em seguida.') : ''), label, true))) return;
+        try { await api('/api/reset', { method: 'POST', body: { what: w } }); } catch (e) { return toast(e.message, 6000); }
+        toast(t('Apagado')); setTimeout(() => { location.hash = '#/'; location.reload(); }, 600); };
+      row.append(b); });
+    if (acts[0][1] === 'all') { const lk = el('label', 'chk'), cb = el('input'); cb.type = 'checkbox'; cb.onchange = () => { back = cb.checked; }; lk.append(cb, t('Trazer os personagens padrão de volta')); box.append(lk); }
+    box.append(row); body.append(box);
+  });
+  body.append(el('p', 'dim', t('A lixeira também é esvaziada.')));
+}
+/* dica de cada ajuste (ao passar o mouse) */
+const CFG_HINTS = () => ({
+  temperature: t('Mais alta = respostas mais variadas e criativas; mais baixa = mais previsíveis e coerentes. 0,7 a 1,0 é o comum.'),
+  max_tokens: t('Limite de tamanho de cada resposta. Um token é mais ou menos ¾ de uma palavra.'),
+  top_p: t('Só considera as palavras mais prováveis até somar esta probabilidade. 1 = desligado; 0,9 a 0,95 corta escolhas estranhas.'),
+  top_k: t('Só considera as K palavras mais prováveis a cada passo. 0 = desligado.'),
+  min_p: t('Descarta palavras muito menos prováveis que a melhor opção. 0,05 a 0,1 deixa o texto limpo sem perder criatividade.'),
+  repeat_penalty: t('Evita repetir palavras e frases. 1 = desligado; acima de 1,15 o texto pode ficar estranho.'),
+  lock: t('Reforça no prompt que o modelo deve ficar no personagem. Ligue só se ele sair do papel ou falar como assistente.'),
+  ctx: t('Quanto da conversa o modelo enxerga de uma vez. Maior lembra mais, mas usa mais memória de vídeo.'),
+  gpu_layers: t('Quantas camadas do modelo vão para a placa de vídeo. 99 = todas (mais rápido); diminua se faltar memória de vídeo.'),
+  summary_every: t('Quando mensagens antigas saem da janela de contexto, o Oniria as resume. Este número diz quantas precisam sair para fazer um resumo novo.'),
+  note_every: t('Repete o lembrete do personagem a cada N mensagens, para ele não perder o jeito dele. 0 = nunca.'),
+  rag_top_k: t('Quantos trechos antigos da conversa a memória longa traz de volta a cada resposta. 0 = desligada.'),
+  rag_threshold: t('Quão parecido um trecho antigo precisa ser com o momento atual para ser lembrado. Mais alto = lembra menos, mas com mais acerto.'),
+  rag_protect: t('As mensagens mais recentes já estão na janela de contexto; estas ficam fora da busca da memória longa.'),
+  llama_bin: t('Caminho do programa llama-server, que roda o modelo de texto. Vazio = o Oniria procura sozinho.'),
+  models_dir: t('Pasta onde ficam os modelos .gguf.'),
+  comfy_dir: t('Pasta onde o ComfyUI está instalado, para gerar imagens.'),
+  comfy_args: t('Argumentos extras passados ao ComfyUI quando ele liga (ex.: --lowvram).'),
+  llm_url: t('Endereço local do servidor do modelo de texto.'),
+  emb_url: t('Endereço local do servidor da memória (embeddings).'),
+  comfy_url: t('Endereço local do ComfyUI.') });
+async function settingsModal(tab = 0) {
+  const old = $('#cfgmodal'); if (old) old.remove();
+  const cfg = await api('/api/config'), tr = await api('/api/trash').catch(() => []);
+  const bg = el('div', 'modal-bg'), m = el('div', 'modal cfgm'); bg.id = 'cfgmodal'; bg.append(m); document.body.append(bg); bg.onclick = e => { if (e.target === bg) bg.remove(); };
+  const tabs = el('div', 'ptabs'), body = el('div', 'cfgbody'), changed = {};
+  CFG_TABS().forEach(([name], i) => { const b = el('button', 'ptab' + (i === tab ? ' on' : ''), name); b.onclick = () => { tabs.querySelectorAll('.ptab').forEach(x => x.classList.remove('on')); b.classList.add('on'); draw(i); }; tabs.append(b); });
+  m.append(el('h2', '', '⚙ ' + t('Configurações')), tabs, body);
+  const draw = i => {
+    body.innerHTML = ''; const [, fields] = CFG_TABS()[i];
+    if (fields === 'reset') return drawReset(body);
+    if (!fields) {                                                // dados: pasta e lixeira
+      const ob = el('button', 'btn ghost sm', t('Abrir a pasta de dados')); ob.onclick = async () => { try { const r = await api('/api/open-data', { method: 'POST' }); toast(r.path, 5000); } catch (e) { toast(e.message); } };
+      body.append(field(t('Personagens, conversas, imagens e memória ficam na pasta data/ do Oniria.'), ob));
+      const row = el('div', 'row left'), see = el('button', 'btn ghost sm', t('Ver lixeira')), em = el('button', 'btn ghost sm red', t('Esvaziar agora'));
+      see.disabled = em.disabled = !tr.length;
+      see.onclick = () => { bg.remove(); goHome('trash'); };
+      em.onclick = async () => { if (await emptyTrash()) settingsModal(i); };
+      ob.title = t('Abre a pasta data/ no gerenciador de arquivos.'); see.title = t('Mostra o que foi apagado; dá para restaurar até o Oniria abrir de novo.'); em.title = t('Apaga de vez o que está na lixeira.');
+      row.append(see, em); body.append(field(tr.length === 1 ? t('Lixeira: 1 item') : t('Lixeira: {0} itens', tr.length), row), el('p', 'dim', t('A lixeira esvazia sozinha quando o Oniria abre de novo.')));
+      return;
+    }
+    fields.forEach(([k, label, min, max, step]) => {
+      if (typeof cfg[k] === 'boolean') { const lk = el('label', 'chk'), cb = el('input'); cb.type = 'checkbox'; cb.checked = changed[k] ?? cfg[k]; cb.onchange = () => { changed[k] = cb.checked; }; lk.append(cb, label); lk.title = CFG_HINTS()[k] || ''; body.append(lk); return; }
+      const inp = el('input'); if (min !== undefined) { inp.type = 'number'; inp.min = min; inp.max = max; inp.step = step; }
+      inp.value = changed[k] ?? cfg[k] ?? ''; inp.oninput = () => { if (min !== undefined && (inp.value.trim() === '' || isNaN(+inp.value))) { delete changed[k]; return; } changed[k] = min !== undefined ? Math.max(+min, Math.min(+(inp.max || Infinity), +inp.value)) : inp.value.trim(); }; const fl = field(label, inp); fl.title = CFG_HINTS()[k] || ''; body.append(fl);
+    });
+    if (i > 0) body.append(el('p', 'dim', t('Janela de contexto, camadas, programas e endereços valem na próxima vez que o modelo ligar.')));
+  };
+  draw(tab);
+  const row = el('div', 'row'), no = el('button', 'btn ghost', t('Fechar')), ok = el('button', 'btn', t('Salvar'));
+  no.onclick = () => bg.remove();
+  ok.onclick = async () => { if (!Object.keys(changed).length) return bg.remove(); await api('/api/config', { method: 'POST', body: changed }); bg.remove(); toast(t('Salvo')); };
+  row.append(no, ok); m.append(row);
+}
 /* ---------- atualização: confere a última versão publicada e oferece atualizar ---------- */
 function notesFor(body) {                                       // as notas da Release têm "## English" e "## Português"
   const parts = {}; let cur = 'all';
